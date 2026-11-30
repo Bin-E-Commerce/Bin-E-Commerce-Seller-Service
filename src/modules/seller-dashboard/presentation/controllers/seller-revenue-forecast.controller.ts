@@ -17,7 +17,7 @@ import {
     ApiTags,
 } from '@nestjs/swagger';
 import type { Response } from 'express';
-import { SellerRevenueForecastResponseDto } from '@common/types/seller-revenue-forecast-response.dto';
+import { SELLER_REVENUE_FORECAST_RESPONSE_SCHEMA } from '@common/types/seller-revenue-forecast-response.schema';
 import { SellerRevenueForecastService } from '@/modules/seller-dashboard/application/services/seller-revenue-forecast.service';
 import type { SellerRevenueForecast } from '@/modules/seller-dashboard/application/types/seller-revenue-forecast.types';
 import { RevenueForecastGatewayGuard } from '@/modules/seller-dashboard/presentation/guards/revenue-forecast-gateway.guard';
@@ -33,7 +33,7 @@ export class SellerRevenueForecastController {
     // Đọc snapshot ngày hiện tại theo danh tính, không nhận shopId hoặc cutoffDate từ client.
     @Get('revenue-forecast')
     @Header('Cache-Control', 'private, no-store')
-    @ApiOkResponse({ type: SellerRevenueForecastResponseDto })
+    @ApiOkResponse({ schema: SELLER_REVENUE_FORECAST_RESPONSE_SCHEMA })
     get(
         @Headers('x-user-id') ownerUserId?: string,
     ): Promise<SellerRevenueForecast> {
@@ -44,8 +44,8 @@ export class SellerRevenueForecastController {
     // Chọn 201 khi ghi mới, 200 khi retry đọc snapshot và gợi ý retry khi lease bận.
     @Post('revenue-forecasts')
     @Header('Cache-Control', 'private, no-store')
-    @ApiCreatedResponse({ type: SellerRevenueForecastResponseDto })
-    @ApiOkResponse({ type: SellerRevenueForecastResponseDto })
+    @ApiCreatedResponse({ schema: SELLER_REVENUE_FORECAST_RESPONSE_SCHEMA })
+    @ApiOkResponse({ schema: SELLER_REVENUE_FORECAST_RESPONSE_SCHEMA })
     @ApiResponse({ status: 409, description: 'FORECAST_IN_PROGRESS' })
     async create(
         @Headers('x-user-id') ownerUserId: string | undefined,
