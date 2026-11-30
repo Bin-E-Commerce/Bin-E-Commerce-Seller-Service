@@ -1,24 +1,29 @@
-// Wiring module cho read-only Seller Dashboard.
+// Wiring cho dashboard và Forecast, giữ luồng ghi snapshot độc lập với truy vấn overview.
 
 import { Module } from '@nestjs/common';
 import { ShopProfileModule } from '@/modules/shop-profile/shop-profile.module';
-import { OrderDashboardClient } from '@/modules/seller-dashboard/application/clients/order-dashboard.client';
 import { ProductDashboardClient } from '@/modules/seller-dashboard/application/clients/product-dashboard.client';
 import { SellerDashboardService } from '@/modules/seller-dashboard/application/services/seller-dashboard.service';
+import { SellerRevenueForecastService } from '@/modules/seller-dashboard/application/services/seller-revenue-forecast.service';
 import { SellerDashboardController } from '@/modules/seller-dashboard/presentation/controllers/seller-dashboard.controller';
+import { SellerRevenueForecastController } from '@/modules/seller-dashboard/presentation/controllers/seller-revenue-forecast.controller';
+import { RevenueForecastGatewayGuard } from '@/modules/seller-dashboard/presentation/guards/revenue-forecast-gateway.guard';
+import { RevenueForecastCoreModule } from '@/modules/seller-dashboard/revenue-forecast-core.module';
 
+// Hai controller dùng chung ownership và nguồn Order nhưng xử lý lỗi downstream riêng.
 @Module({
-    imports: [ShopProfileModule],
-    controllers: [SellerDashboardController],
+    imports: [ShopProfileModule, RevenueForecastCoreModule],
+    controllers: [SellerDashboardController, SellerRevenueForecastController],
     providers: [
-        OrderDashboardClient,
         ProductDashboardClient,
         SellerDashboardService,
+        SellerRevenueForecastService,
+        RevenueForecastGatewayGuard,
     ],
     exports: [
-        OrderDashboardClient,
         ProductDashboardClient,
         SellerDashboardService,
+        RevenueForecastCoreModule,
     ],
 })
 export class SellerDashboardModule {}

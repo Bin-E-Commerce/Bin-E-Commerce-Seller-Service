@@ -44,7 +44,7 @@ export function formatSellerDashboardDateRange(
 
 // Đổi instant UTC về khóa ngày theo múi giờ Việt Nam để chart dùng đúng ngày nghiệp vụ.
 // Không dùng trực tiếp toISOString().slice(0, 10) vì 00:00 Việt Nam là 17:00 UTC của ngày trước.
-function toVietnamDateKey(date: Date): string {
+export function toVietnamDateKey(date: Date): string {
     return new Date(date.getTime() + VIETNAM_OFFSET_MS)
         .toISOString()
         .slice(0, 10);

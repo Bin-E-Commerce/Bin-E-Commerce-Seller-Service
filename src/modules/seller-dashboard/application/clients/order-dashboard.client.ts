@@ -1,8 +1,18 @@
-// Client nội bộ đọc order snapshot; không chứa logic nghiệp vụ tính doanh thu.
+// Client nội bộ đọc order snapshot và chuỗi doanh thu; không tự tính chỉ số của Order.
 
-import { BadGatewayException, Injectable } from '@nestjs/common';
+import {
+    BadGatewayException,
+    Injectable,
+    ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { SellerDashboardDateRange } from '@/modules/seller-dashboard/application/types/seller-dashboard.types';
+import type {
+    SellerRevenueDateRange,
+    SellerRevenuePoint,
+} from '@/modules/seller-dashboard/application/types/seller-revenue-history.types';
+
+const DECIMAL_VND = /^(?:0|[1-9]\d*)\.\d{2}$/u;
 
 export interface OrderDashboardSnapshot {
     current: { grossRevenue: number; orderCount: number };
@@ -109,4 +119,82 @@ export class OrderDashboardClient {
 
         return (await response.json()) as OrderDashboardSnapshot;
     }
+
+    // Đọc đúng một chuỗi theo shop, giữ tiền ở dạng text để tránh mất phần thập phân.
+    // Gắn request ID đã xác thực để ghép log; chỉ payload đúng shape mới được dùng để bù ngày trống.
+    // Lỗi kết nối/5xx là lỗi tạm thời; lỗi contract không được biến thành chuỗi rỗng.
+    async getRevenueSeries(
+        shopId: string,
+        range: SellerRevenueDateRange,
+        requestId?: string,
+    ): Promise<SellerRevenuePoint[]> {
+        const params = new URLSearchParams({
+            shopId,
+            fromDate: range.fromDate,
+            toDate: range.toDate,
+        });
+        const response = await fetch(
+            `${this.baseUrl}/api/v1/internal/orders/seller-revenue-series?${params}`,
+            {
+                headers: {
+                    accept: 'application/json',
+                    'x-internal-service-token': this.token,
+                    ...(requestId && { 'x-request-id': requestId }),
+                },
+                signal: AbortSignal.timeout(2_000),
+            },
+        ).catch(() => null);
+
+        // Timeout hoặc dịch vụ lỗi không chứng minh shop không có doanh thu.
+        if (!response || response.status >= 500) {
+            throw new ServiceUnavailableException(
+                'Order Service chưa sẵn sàng để đọc lịch sử doanh thu.',
+            );
+        }
+        if (!response.ok) {
+            throw new BadGatewayException(
+                'Order Service từ chối yêu cầu đọc lịch sử doanh thu.',
+            );
+        }
+
+        // Timeout vẫn có thể xảy ra sau khi nhận header; JSON hỏng là lỗi contract riêng.
+        const payload: unknown = await response
+            .json()
+            .catch((error: unknown) => {
+                if (error instanceof SyntaxError) {
+                    throw new BadGatewayException(
+                        'Order Service trả lịch sử doanh thu không đúng định dạng.',
+                    );
+                }
+                throw new ServiceUnavailableException(
+                    'Không đọc được phản hồi lịch sử doanh thu từ Order Service.',
+                );
+            });
+        if (
+            !payload ||
+            typeof payload !== 'object' ||
+            !('points' in payload) ||
+            !Array.isArray(payload.points) ||
+            !payload.points.every(isRevenuePoint)
+        ) {
+            throw new BadGatewayException(
+                'Order Service trả lịch sử doanh thu không đúng định dạng.',
+            );
+        }
+
+        return payload.points;
+    }
+}
+
+// Kiểm tra số tiền ở biên HTTP; khóa ngày cụ thể sẽ được đối chiếu với cửa sổ yêu cầu khi bù ngày.
+function isRevenuePoint(value: unknown): value is SellerRevenuePoint {
+    return (
+        !!value &&
+        typeof value === 'object' &&
+        'date' in value &&
+        typeof value.date === 'string' &&
+        'grossRevenueVnd' in value &&
+        typeof value.grossRevenueVnd === 'string' &&
+        DECIMAL_VND.test(value.grossRevenueVnd)
+    );
 }
