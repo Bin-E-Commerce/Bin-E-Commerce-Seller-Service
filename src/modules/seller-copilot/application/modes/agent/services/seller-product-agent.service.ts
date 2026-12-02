@@ -23,6 +23,7 @@ import {
     messageContainsExactSellerVariant,
 } from '@/modules/seller-copilot/application/modes/agent/utils/match-seller-reference.util';
 import { normalizeSellerCommandText } from '@/modules/seller-copilot/application/modes/agent/utils/normalize-seller-command-text.util';
+import { SELLER_CLEARANCE_FLOOR_PATTERN } from '@/modules/seller-copilot/application/modes/agent/utils/seller-clearance-floor.util';
 
 const ACTION_PROPOSAL_TTL_MS = 10 * 60 * 1000;
 const MAX_ACTIONS_PER_BATCH = 50;
@@ -554,10 +555,10 @@ function parseSlowMovingPriceCriteria(messages: string[]): {
         normalizedMessages,
         /giam\s*(?:gia\s*)?(\d+(?:[.,]\d+)?)\s*%/giu,
     )?.[1];
-    // “Giá sau giảm không được thấp hơn” biểu đạt cùng một floor với “giá sàn”, nên phải trích đúng số tiền tiếp theo.
+    // Đọc cả số có nhóm hàng nghìn bằng dấu cách; kiểm tra định dạng trước khi dùng làm rào giá cho proposal.
     const floorMatch = findLastCapturedValue(
         normalizedMessages,
-        /(?:gia\s*san|khong\s*(?:duoc\s*)?(?:thap\s*hon|duoi))\s*(\d[\d.,]*)\s*(dong|d|vnd|nghin|ngan|trieu|tr|k)?(?:\s*(?:dong|d))?(?=$|[\s.!?;,:])/giu,
+        SELLER_CLEARANCE_FLOOR_PATTERN,
     );
     const requestedDays = findLastCapturedValue(
         normalizedMessages,
@@ -644,9 +645,18 @@ function findLastCapturedValue(
     return lastMatch;
 }
 
-// Đổi tiền VND có dấu phân cách và hậu tố k/nghìn/tr/triệu sang số đồng trước khi áp giá sàn.
+// Đổi tiền VND có dấu phân cách và hậu tố k/nghìn/triệu sang số đồng.
+// Nếu nhóm bằng dấu cách sai định dạng, trả null để hỏi lại trước khi tra SKU hoặc tạo proposal.
 function parseVietnameseMoney(value: string, rawSuffix = ''): number | null {
-    const token = value.trim();
+    const rawAmount = value.trim();
+    const hasSpaceGroups = /[\p{Zs}\t]/u.test(rawAmount);
+    if (
+        hasSpaceGroups &&
+        !/^\d{1,3}(?:[\p{Zs}\t]+\d{3})+(?:[.,]\d{1,2})?$/u.test(rawAmount)
+    ) {
+        return null;
+    }
+    const token = rawAmount.replace(/[\p{Zs}\t]+/gu, '');
     const suffix = normalizeSellerCommandText(rawSuffix).replace(/\s+/gu, '');
     const decimalMatch = token.match(/[.,](\d{1,2})$/u);
     const amount = decimalMatch

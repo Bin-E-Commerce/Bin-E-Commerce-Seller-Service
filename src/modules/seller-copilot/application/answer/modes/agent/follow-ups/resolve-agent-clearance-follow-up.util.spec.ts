@@ -1,7 +1,9 @@
+// Kiểm tra chỉ kế thừa tiêu chí của luồng xả hàng đang hỏi lại trong cùng phiên.
 import { resolveAgentClearanceFollowUp } from '@/modules/seller-copilot/application/answer/modes/agent/follow-ups/resolve-agent-clearance-follow-up.util';
 import type { SellerCopilotMessageRecord } from '@/modules/seller-copilot/application/conversation/ports/seller-copilot-repository.port';
 
 describe('resolveAgentClearanceFollowUp', () => {
+    // Tạo một lượt lịch sử có metadata phiên để test ranh giới ngữ cảnh của Agent.
     const makeMessage = (
         role: 'user' | 'assistant',
         content: string,
@@ -13,6 +15,73 @@ describe('resolveAgentClearanceFollowUp', () => {
         content,
         metadata: { interactionMode: 'agent', modeSessionId },
         createdAt: new Date('2026-10-11T10:00:00.000Z'),
+    });
+
+    // Câu bổ sung riêng giá sàn ghép với lệnh liền trước, kể cả khi seller viết giá bằng dấu cách.
+    it.each(['Giá sàn 150k.', 'Giá sàn là 150 000đ nhé.'])(
+        'reuses the prior filters for the reply %s',
+        (question) => {
+            const request =
+                '@xả-hàng tồn ít nhất 10, bán tối đa 2 trong 30 ngày, giảm 10%.';
+            const result = resolveAgentClearanceFollowUp({
+                recentMessages: [
+                    makeMessage('user', request),
+                    makeMessage(
+                        'assistant',
+                        'Để lọc và đề xuất an toàn, bạn cho mình biết giá sàn từ 100đ đến giới hạn giá hệ thống nhé.',
+                    ),
+                ],
+                modeSessionId: 'session-1',
+                question,
+            });
+
+            expect(result).toEqual({
+                message: question,
+                contextMessages: [request],
+            });
+        },
+    );
+
+    // Ví dụ mẫu luôn nhắc giá sàn; chỉ danh sách trường thực sự thiếu mới có quyền mở luồng tiếp nối.
+    it('does not reuse filters when the floor only appears in the example', () => {
+        const question = 'Giá sàn 150k.';
+        const result = resolveAgentClearanceFollowUp({
+            recentMessages: [
+                makeMessage(
+                    'user',
+                    '@xả-hàng tồn ít nhất 10, bán tối đa 2, giá sàn 100k.',
+                ),
+                makeMessage(
+                    'assistant',
+                    'Để lọc và đề xuất an toàn, bạn cho mình biết mức giảm nhé. Ví dụ: “Giảm 10%, giá sàn 150.000đ.”',
+                ),
+            ],
+            modeSessionId: 'session-1',
+            question,
+        });
+
+        expect(result).toEqual({ message: question, contextMessages: [] });
+    });
+
+    // Giữ nguyên câu có yêu cầu khác để planner không bỏ mất phần việc đi kèm.
+    it('does not treat a mixed request as a floor-only reply', () => {
+        const question = 'Giá sàn 150k, rồi xem số đơn tháng này.';
+        const result = resolveAgentClearanceFollowUp({
+            recentMessages: [
+                makeMessage(
+                    'user',
+                    '@xả-hàng tồn ít nhất 10, bán tối đa 2, giảm 10%.',
+                ),
+                makeMessage(
+                    'assistant',
+                    'Để lọc và đề xuất an toàn, bạn cho mình biết giá sàn nhé.',
+                ),
+            ],
+            modeSessionId: 'session-1',
+            question,
+        });
+
+        expect(result).toEqual({ message: question, contextMessages: [] });
     });
 
     // Chỉ câu trả lời số ngày sau câu hỏi kỳ thống kê mới được nối vào lệnh xả hàng trước đó.

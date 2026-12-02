@@ -235,6 +235,52 @@ describe('SellerProductAgentService', () => {
         });
     });
 
+    // Cả dấu cách thường và dấu cách hẹp khi sao chép giá đều phải giữ đúng 150.000đ trong proposal.
+    it.each(['150 000đ', '150 000 VND'])(
+        'keeps the full clearance floor written as %s',
+        async (floor) => {
+            const result = await target.prepareSlowMovingPriceChange({
+                ownerUserId: 'owner-1',
+                shopId: 'shop-1',
+                conversationId: 'conversation-1',
+                message: `@xả-hàng tồn ít nhất 10, bán tối đa 2 trong 30 ngày, giảm 30%, giá sàn ${floor}.`,
+            });
+
+            expect(result).toMatchObject({
+                kind: 'proposals',
+                proposals: [
+                    {
+                        payload: {
+                            expectedPrice: 200000,
+                            nextPrice: 150000,
+                            minimumPrice: 150000,
+                        },
+                    },
+                ],
+            });
+        },
+    );
+
+    // Dấu phân nhóm sai phải hỏi lại giá sàn trước khi truy vấn, không hạ sàn xuống tiền tố 150đ.
+    it.each(['150 00đ', '150 .000đ'])(
+        'asks again instead of accepting a truncated floor %s',
+        async (floor) => {
+            const result = await target.prepareSlowMovingPriceChange({
+                ownerUserId: 'owner-1',
+                shopId: 'shop-1',
+                conversationId: 'conversation-1',
+                message: `@xả-hàng tồn ít nhất 10, bán tối đa 2 trong 30 ngày, giảm 10%, giá sàn ${floor}.`,
+            });
+
+            expect(result).toMatchObject({
+                kind: 'clarification',
+                message: expect.stringContaining('giá sàn từ 100đ'),
+            });
+            expect(client.getActiveVariantPage).not.toHaveBeenCalled();
+            expect(repository.createActionProposal).not.toHaveBeenCalled();
+        },
+    );
+
     // Kỳ seller vừa trả lời phải ghi đè kỳ sai trước đó trong khi các bộ lọc còn lại được kế thừa.
     it('uses a clarified period with the criteria from the prior clearance request', async () => {
         client.getActiveVariantPage.mockResolvedValue({

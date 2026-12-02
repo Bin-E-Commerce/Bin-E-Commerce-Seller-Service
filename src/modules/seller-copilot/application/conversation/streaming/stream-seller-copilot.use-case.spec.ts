@@ -2316,69 +2316,95 @@ describe('StreamSellerCopilotUseCase', () => {
         expect(mockInventoryAgent.prepare).not.toHaveBeenCalled();
     });
 
-    // Câu trả lời “90 nha” sau khi Agent hỏi kỳ phải tiếp tục lệnh xả hàng trong cùng mode session.
-    it('routes a period-only reply with the prior clearance criteria in the same Agent session', async () => {
-        const request = {
-            message: '90 nha',
-            interactionMode: 'agent' as const,
-        };
-        const preparedChat = await prepareChat(request);
-        mockRepository.findMessagesByConversation.mockResolvedValue([
-            {
-                id: 'user-clearance',
-                conversationId: 'conversation-1',
-                role: 'user',
-                content:
-                    '@xả-hàng tồn ít nhất 20, bán tối đa 1 trong 60 ngày, giảm 10%, giá sàn 150.000đ',
-                metadata: {
-                    interactionMode: 'agent',
-                    modeSessionId: preparedChat.modeSessionId,
-                },
-                createdAt: new Date('2026-10-11T10:00:00.000Z'),
-            },
-            {
-                id: 'assistant-period-clarification',
-                conversationId: 'conversation-1',
-                role: 'assistant',
-                content:
-                    'Kỳ thống kê chỉ hỗ trợ 7, 30 hoặc 90 ngày. Bạn chọn một kỳ này giúp mình nhé.',
-                metadata: {
-                    interactionMode: 'agent',
-                    modeSessionId: preparedChat.modeSessionId,
-                },
-                createdAt: new Date('2026-10-11T10:01:00.000Z'),
-            },
-        ]);
-        mockUnderstanding.understand.mockResolvedValue({
-            status: 'READY',
-            contextRelation: 'FOLLOW_UP',
-            tasks: [],
-            clarificationQuestion: null,
-            failureReason: null,
-        });
-        (mockProductAgent.prepareSlowMovingPriceChange as jest.Mock).mockResolvedValue({
-            kind: 'clarification',
-            message: 'Đã nhận đủ tiêu chí.',
-        });
-
-        for await (const _event of target.execute(preparedChat, request)) {
-            // Tiêu thụ stream để kiểm tra backend định tuyến tiếp câu trả lời kỳ thống kê.
-        }
-
-        expect(
-            mockProductAgent.prepareSlowMovingPriceChange,
-        ).toHaveBeenCalledWith({
-            ownerUserId: 'owner-1',
-            shopId: 'shop-1',
-            conversationId: 'conversation-1',
-            message: 'trong 90 ngày',
-            contextMessages: [
+    // Câu trả lời ngắn phải ghép đúng lệnh cũ cho planner, rồi truyền riêng phần bổ sung cho service đọc giá.
+    it.each([
+        {
+            reply: '90 nha',
+            original:
                 '@xả-hàng tồn ít nhất 20, bán tối đa 1 trong 60 ngày, giảm 10%, giá sàn 150.000đ',
-            ],
-        });
-        expect(mockProductAgent.prepareLowStock).not.toHaveBeenCalled();
-        expect(mockInventoryAgent.prepare).not.toHaveBeenCalled();
-    });
+            clarification:
+                'Kỳ thống kê chỉ hỗ trợ 7, 30 hoặc 90 ngày. Bạn chọn một kỳ này giúp mình nhé.',
+            followUp: 'trong 90 ngày',
+        },
+        {
+            reply: 'Giá sàn 150k.',
+            original:
+                '@xả-hàng tồn ít nhất 10, bán tối đa 2 trong 30 ngày, giảm 10%.',
+            clarification:
+                'Để lọc và đề xuất an toàn, bạn cho mình biết giá sàn từ 100đ đến giới hạn giá hệ thống nhé.',
+            followUp: 'Giá sàn 150k.',
+        },
+    ])(
+        'routes the clearance reply $reply with the prior criteria',
+        async ({ reply, original, clarification, followUp }) => {
+            const request = {
+                message: reply,
+                interactionMode: 'agent' as const,
+            };
+            const preparedChat = await prepareChat(request);
+            mockRepository.findMessagesByConversation.mockResolvedValue([
+                {
+                    id: 'user-clearance',
+                    conversationId: 'conversation-1',
+                    role: 'user',
+                    content: original,
+                    metadata: {
+                        interactionMode: 'agent',
+                        modeSessionId: preparedChat.modeSessionId,
+                    },
+                    createdAt: new Date('2026-10-11T10:00:00.000Z'),
+                },
+                {
+                    id: 'assistant-clearance-clarification',
+                    conversationId: 'conversation-1',
+                    role: 'assistant',
+                    content: clarification,
+                    metadata: {
+                        interactionMode: 'agent',
+                        modeSessionId: preparedChat.modeSessionId,
+                    },
+                    createdAt: new Date('2026-10-11T10:01:00.000Z'),
+                },
+            ]);
+            mockUnderstanding.understand.mockResolvedValue({
+                status: 'READY',
+                contextRelation: 'FOLLOW_UP',
+                tasks: [],
+                clarificationQuestion: null,
+                failureReason: null,
+            });
+            (
+                mockProductAgent.prepareSlowMovingPriceChange as jest.Mock
+            ).mockResolvedValue({
+                kind: 'clarification',
+                message: 'Đã nhận đủ tiêu chí.',
+            });
+
+            for await (const _event of target.execute(preparedChat, request)) {
+                // Tiêu thụ stream để xác nhận backend hoàn tất bước định tuyến cho câu bổ sung.
+            }
+
+            expect(mockUnderstanding.understand).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    question: `${original}\n${followUp}`,
+                }),
+            );
+            expect(
+                mockProductAgent.prepareSlowMovingPriceChange,
+            ).toHaveBeenCalledWith({
+                ownerUserId: 'owner-1',
+                shopId: 'shop-1',
+                conversationId: 'conversation-1',
+                message: followUp,
+                contextMessages: [original],
+            });
+            expect(mockRepository.saveMessage).toHaveBeenCalledWith(
+                expect.objectContaining({ role: 'user', content: reply }),
+            );
+            expect(mockProductAgent.prepareLowStock).not.toHaveBeenCalled();
+            expect(mockInventoryAgent.prepare).not.toHaveBeenCalled();
+        },
+    );
 
     // Đại từ chỉ biến thể được lấy từ LOW_STOCK card gần nhất của đúng Agent session rồi truyền xuống service theo ID.
     it('passes the uniquely referenced low-stock variant to the inventory agent', async () => {

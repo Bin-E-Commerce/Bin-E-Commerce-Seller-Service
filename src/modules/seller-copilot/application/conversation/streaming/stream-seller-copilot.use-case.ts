@@ -150,10 +150,15 @@ export class StreamSellerCopilotUseCase {
                       : 'Đang hiểu câu hỏi và ngữ cảnh hội thoại…',
         };
 
-        // Cả bốn mode dùng cùng bộ hiểu ý định; mode truyền vào chỉ đổi chính sách phân loại, không tự mở quyền truy xuất.
-        // Chat cũng cần planner để phát hiện yêu cầu cần shop data/tài liệu/Agent, sau đó chỉ hướng dẫn đổi mode.
+        // Câu tiếp nối xả hàng đã xác minh theo phiên nên ghép lại lệnh gốc để planner thấy đầy đủ ý định.
+        // Input ghép chỉ phục vụ định tuyến; lịch sử vẫn lưu nguyên câu người bán và quyền ghi vẫn qua xác nhận.
         const generatedPlan = await this.understanding.understand({
-            question: request.message.trim(),
+            question: clearanceFollowUp.contextMessages.length
+                ? [
+                      ...clearanceFollowUp.contextMessages,
+                      clearanceFollowUp.message,
+                  ].join('\n')
+                : request.message.trim(),
             history,
             interactionMode,
             signal,
