@@ -12,7 +12,8 @@ export interface SellerCopilotInventoryProposalPayload {
     recommendationReason?: 'LOW_STOCK';
 }
 
-export interface SellerCopilotLowStockProposalPayload extends SellerCopilotInventoryProposalPayload {
+export interface SellerCopilotLowStockProposalPayload
+    extends SellerCopilotInventoryProposalPayload {
     kind: 'SET_INVENTORY';
     lowStockThreshold: number;
     reserved: number;
@@ -30,6 +31,8 @@ export interface SellerCopilotVariantPriceProposalPayload {
     minimumPrice?: number;
     priceRecommendation?: {
         kind: 'SLOW_MOVING_CLEARANCE';
+        sku?: string;
+        thumbnailUrl?: string | null;
         available: number;
         quantitySold: number;
         periodDays: 7 | 30 | 90;

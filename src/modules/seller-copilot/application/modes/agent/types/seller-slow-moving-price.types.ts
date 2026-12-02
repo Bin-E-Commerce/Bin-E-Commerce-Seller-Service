@@ -14,6 +14,7 @@ export interface SellerSlowMovingPriceCandidate {
     variantName: string;
     sku: string;
     sellerSku: string | null;
+    thumbnailUrl?: string | null;
     available: number;
     quantitySold: number;
     expectedPrice: number;

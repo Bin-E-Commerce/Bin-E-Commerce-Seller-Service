@@ -10,7 +10,10 @@ import type {
     SellerCopilotActionProposalPayload,
     SellerCopilotActionProposalRecord,
 } from '@/modules/seller-copilot/application/modes/agent/types/seller-copilot-action.types';
-import type { SellerCopilotProductCatalogItemInsight } from '@/modules/seller-copilot/application/answer/shared/types/seller-copilot-insight.types';
+import type {
+    SellerCopilotClearanceSkippedInsight,
+    SellerCopilotProductCatalogItemInsight,
+} from '@/modules/seller-copilot/application/answer/shared/types/seller-copilot-insight.types';
 import type {
     SellerSlowMovingPriceCandidate,
     SellerSlowMovingPriceCriteria,
@@ -247,10 +250,15 @@ export class SellerProductAgentService {
     }): Promise<
         | { kind: 'clarification'; message: string }
         | {
+              kind: 'clearance_skipped';
+              message: string;
+              clearanceSkipped: SellerCopilotClearanceSkippedInsight;
+          }
+        | {
               kind: 'proposals';
               batchId: string;
               proposals: SellerCopilotActionProposalRecord[];
-              skippedVariants: Array<{ name: string; reason: string }>;
+              clearanceSkipped?: SellerCopilotClearanceSkippedInsight;
           }
     > {
         const parsed = parseSlowMovingPriceCriteria([
@@ -267,7 +275,8 @@ export class SellerProductAgentService {
             to.getTime() - criteria.periodDays * 24 * 60 * 60 * 1000,
         );
         const candidates: SellerSlowMovingPriceCandidate[] = [];
-        const skippedVariants: Array<{ name: string; reason: string }> = [];
+        const skippedVariants: SellerCopilotClearanceSkippedInsight['variants'] =
+            [];
         let offset = 0;
         let hasMore = true;
 
@@ -305,35 +314,42 @@ export class SellerProductAgentService {
                 const reducedPrice = Math.round(
                     expectedPrice * (1 - criteria.discountPercent / 100),
                 );
-                if (
-                    !Number.isFinite(expectedPrice) ||
-                    expectedPrice < 100 ||
-                    expectedPrice <= criteria.minimumPrice
-                ) {
-                    skippedVariants.push({
-                        name: `${variant.productName} — ${variant.variantName}`,
-                        reason: 'Giá hiện tại không cao hơn giá sàn nên không thể giảm.',
-                    });
-                    if (
-                        candidates.length + skippedVariants.length >
-                        MAX_ACTIONS_PER_BATCH
-                    ) {
-                        return {
-                            kind: 'clarification',
-                            message: `Có hơn ${MAX_ACTIONS_PER_BATCH} SKU đạt bộ lọc tồn và số bán. Hãy thu hẹp tiêu chí để tạo đề xuất an toàn; chưa có thay đổi nào được tạo.`,
-                        };
-                    }
-                    continue;
-                }
                 const nextPrice = Math.max(criteria.minimumPrice, reducedPrice);
-                candidates.push({
-                    ...variant,
-                    quantitySold,
-                    expectedPrice,
-                    nextPrice,
-                    effectiveDiscountPercent:
-                        ((expectedPrice - nextPrice) / expectedPrice) * 100,
-                });
+                // Ghi lý do cùng snapshot giá để UI phân biệt giá thiếu, giá dưới sàn và giá không đổi sau làm tròn.
+                const currentPrice =
+                    Number.isFinite(expectedPrice) && expectedPrice > 0
+                        ? expectedPrice
+                        : null;
+                const blockedReason =
+                    currentPrice === null
+                        ? 'PRICE_UNAVAILABLE'
+                        : currentPrice <= criteria.minimumPrice
+                          ? 'AT_OR_BELOW_FLOOR'
+                          : nextPrice >= currentPrice
+                            ? 'ROUNDED_TO_CURRENT'
+                            : null;
+                if (blockedReason) {
+                    skippedVariants.push({
+                        productId: variant.productId,
+                        productName: variant.productName,
+                        variantId: variant.variantId,
+                        variantName: variant.variantName,
+                        sku: variant.sellerSku || variant.sku,
+                        thumbnailUrl: variant.thumbnailUrl ?? null,
+                        currentPrice,
+                        reason: blockedReason,
+                    });
+                } else {
+                    candidates.push({
+                        ...variant,
+                        quantitySold,
+                        expectedPrice,
+                        nextPrice,
+                        effectiveDiscountPercent:
+                            ((expectedPrice - nextPrice) / expectedPrice) * 100,
+                    });
+                }
+                // Dừng cả lượt nếu tổng số dòng phù hợp quá giới hạn, trước khi lưu bất kỳ đề xuất nào.
                 if (
                     candidates.length + skippedVariants.length >
                     MAX_ACTIONS_PER_BATCH
@@ -357,34 +373,22 @@ export class SellerProductAgentService {
             };
         }
 
-        const eligible = candidates.filter((candidate) => {
-            if (candidate.nextPrice >= candidate.expectedPrice) {
-                skippedVariants.push({
-                    name: `${candidate.productName} — ${candidate.variantName}`,
-                    reason: 'Giá hiện tại không cao hơn giá sàn nên không thể giảm.',
-                });
-                return false;
-            }
-            return true;
-        });
-        if (!eligible.length) {
-            // Khi tất cả SKU đạt bộ lọc nhưng giá đã chạm floor, nêu cụ thể SKU bị bỏ qua thay vì báo nhầm là không có candidate.
-            const skippedSummary = skippedVariants
-                .slice(0, 10)
-                .map(({ name, reason }) => `${name}: ${reason}`)
-                .join(' · ');
-            const additionalSkippedCount = Math.max(
-                0,
-                skippedVariants.length - 10,
-            );
+        const clearanceSkipped: SellerCopilotClearanceSkippedInsight = {
+            type: 'CLEARANCE_SKIPPED',
+            minimumPrice: criteria.minimumPrice,
+            variants: skippedVariants,
+        };
+        if (!candidates.length) {
+            // Dữ liệu hiển thị cho seller vẫn có cả khi không có hành động nào đủ điều kiện được lưu.
             return {
-                kind: 'clarification',
-                message: `Có ${skippedVariants.length} SKU đạt bộ lọc tồn và số bán nhưng giá hiện tại không cao hơn giá sàn ${criteria.minimumPrice.toLocaleString('vi-VN')}đ, nên chưa thể tạo đề xuất giảm. ${skippedSummary}${additionalSkippedCount ? ` · Còn ${additionalSkippedCount} SKU khác cùng lý do.` : ''}`,
+                kind: 'clearance_skipped',
+                message: `Có **${skippedVariants.length} SKU** đạt bộ lọc tồn và số bán. Chưa thể tạo đề xuất giảm giá.`,
+                clearanceSkipped,
             };
         }
 
         const batchId = randomUUID();
-        const payloads = eligible.map((candidate) => {
+        const payloads = candidates.map((candidate) => {
             const payload: SellerCopilotActionProposalPayload = {
                 kind: 'SET_VARIANT_PRICE',
                 productId: candidate.productId,
@@ -396,6 +400,8 @@ export class SellerProductAgentService {
                 minimumPrice: criteria.minimumPrice,
                 priceRecommendation: {
                     kind: 'SLOW_MOVING_CLEARANCE',
+                    sku: candidate.sellerSku || candidate.sku,
+                    thumbnailUrl: candidate.thumbnailUrl ?? null,
                     available: candidate.available,
                     quantitySold: candidate.quantitySold,
                     periodDays: criteria.periodDays,
@@ -411,7 +417,12 @@ export class SellerProductAgentService {
             batchId,
             payloads,
         );
-        return { kind: 'proposals', batchId, proposals, skippedVariants };
+        return {
+            kind: 'proposals',
+            batchId,
+            proposals,
+            ...(skippedVariants.length ? { clearanceSkipped } : {}),
+        };
     }
 
     // Chỉ tạo đề xuất nội dung khi người bán cung cấp văn bản mới; Agent không tự bịa đặc tính chưa có trong catalog.

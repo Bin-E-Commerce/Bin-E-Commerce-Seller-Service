@@ -1,5 +1,6 @@
 // Kiểm thử điều phối hội thoại bằng dependency giả; không gọi AI provider hoặc database thật.
 import { NotFoundException } from '@nestjs/common';
+import type { SellerCopilotInsight } from '@/modules/seller-copilot/application/answer/shared/types/seller-copilot-insight.types';
 import type { SellerCopilotRepositoryPort } from '@/modules/seller-copilot/application/conversation/ports/seller-copilot-repository.port';
 import type {
     SellerCopilotEvent,
@@ -2164,8 +2165,8 @@ describe('StreamSellerCopilotUseCase', () => {
         expect(mockKnowledgeRetrieval.retrieve).not.toHaveBeenCalled();
     });
 
-    // Lệnh riêng xả hàng phải route đúng bộ lọc chuyên biệt, không rơi về cập nhật giá SKU trực tiếp.
-    it('routes the @xả-hàng command to slow-moving price recommendations', async () => {
+    // Lệnh xả hàng tách thông tin SKU bị bỏ qua khỏi proposal trong cả stream và lịch sử.
+    it('streams and persists skipped variants separately from clearance proposals', async () => {
         const request = {
             message:
                 '@xả-hàng tồn ít nhất 10, bán tối đa 2 trong 30 ngày, giảm 10%, giá sàn 150.000đ',
@@ -2185,13 +2186,56 @@ describe('StreamSellerCopilotUseCase', () => {
             clarificationQuestion: null,
             failureReason: null,
         });
-        (mockProductAgent.prepareSlowMovingPriceChange as jest.Mock).mockResolvedValue({
-            kind: 'clarification',
-            message: 'Thiếu tiêu chí.',
+        const clearanceSkipped = {
+            type: 'CLEARANCE_SKIPPED',
+            minimumPrice: 150000,
+            variants: [
+                {
+                    productId: 'product-2',
+                    productName: 'Áo',
+                    variantId: 'variant-2',
+                    variantName: 'Trắng / L',
+                    sku: 'SKU-2',
+                    thumbnailUrl: null,
+                    currentPrice: 140000,
+                    reason: 'AT_OR_BELOW_FLOOR',
+                },
+            ],
+        } satisfies Extract<
+            SellerCopilotInsight,
+            { type: 'CLEARANCE_SKIPPED' }
+        >;
+        jest.mocked(
+            mockProductAgent.prepareSlowMovingPriceChange,
+        ).mockResolvedValue({
+            kind: 'proposals',
+            batchId: 'clearance-batch',
+            proposals: [
+                {
+                    id: 'clearance-proposal',
+                    conversationId: 'conversation-1',
+                    ownerUserId: 'owner-1',
+                    shopId: 'shop-1',
+                    batchId: 'clearance-batch',
+                    status: 'pending',
+                    expiresAt: new Date('2026-12-02T00:00:00Z'),
+                    payload: {
+                        kind: 'SET_VARIANT_PRICE',
+                        productId: 'product-1',
+                        productName: 'Giày',
+                        variantId: 'variant-1',
+                        variantName: 'Đen',
+                        expectedPrice: 200000,
+                        nextPrice: 180000,
+                    },
+                },
+            ],
+            clearanceSkipped,
         });
 
-        for await (const _event of target.execute(preparedChat, request)) {
-            // Tiêu thụ stream để thực thi trọn nhánh điều phối.
+        const events: SellerCopilotEvent[] = [];
+        for await (const event of target.execute(preparedChat, request)) {
+            events.push(event);
         }
 
         expect(
@@ -2204,6 +2248,27 @@ describe('StreamSellerCopilotUseCase', () => {
         });
         expect(mockProductAgent.preparePriceChange).not.toHaveBeenCalled();
         expect(mockInventoryAgent.prepare).not.toHaveBeenCalled();
+        const content =
+            'Mình đã chuẩn bị 1 đề xuất. Chọn từng dòng hoặc xác nhận các dòng bạn đã chọn.';
+        expect(events).toContainEqual({ type: 'token', text: content });
+        expect(events).toContainEqual({
+            type: 'insight',
+            items: [clearanceSkipped],
+        });
+        expect(
+            events.find(({ type }) => type === 'action_batch_proposed'),
+        ).toMatchObject({
+            proposals: [{ proposalId: 'clearance-proposal' }],
+        });
+        expect(mockRepository.saveMessage).toHaveBeenCalledWith(
+            expect.objectContaining({
+                role: 'assistant',
+                content,
+                metadata: expect.objectContaining({
+                    insights: [clearanceSkipped],
+                }),
+            }),
+        );
     });
 
     // Nếu planner hiểu command rõ ràng thành READ_QUERY, Agent vẫn phải dùng bộ lọc xả hàng và không trả danh sách chưa xác minh.
@@ -2227,7 +2292,9 @@ describe('StreamSellerCopilotUseCase', () => {
             clarificationQuestion: null,
             failureReason: null,
         });
-        (mockProductAgent.prepareSlowMovingPriceChange as jest.Mock).mockResolvedValue({
+        (
+            mockProductAgent.prepareSlowMovingPriceChange as jest.Mock
+        ).mockResolvedValue({
             kind: 'clarification',
             message: 'Đã nhận đủ điều kiện và bắt đầu lọc SKU.',
         });

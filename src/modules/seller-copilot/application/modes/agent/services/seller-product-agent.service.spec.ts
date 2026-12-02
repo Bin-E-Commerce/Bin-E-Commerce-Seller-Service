@@ -197,6 +197,7 @@ describe('SellerProductAgentService', () => {
             minimumPrice: 185000,
             priceRecommendation: {
                 kind: 'SLOW_MOVING_CLEARANCE',
+                sku: 'SKU-1',
                 available: 12,
                 quantitySold: 2,
                 periodDays: 30,
@@ -296,8 +297,8 @@ describe('SellerProductAgentService', () => {
         expect(repository.createActionProposal).not.toHaveBeenCalled();
     });
 
-    // SKU có giá bằng giá sàn bị loại khỏi proposal nhưng phải nêu đúng tên/lý do, không báo nhầm là không có hàng phù hợp.
-    it('explains when every slow-moving candidate is already at the price floor', async () => {
+    // Hai SKU bằng/dưới sàn phải trả đủ giá và định danh để dựng card, đồng thời không tạo proposal.
+    it('returns read-only snapshots for variants at or below the price floor', async () => {
         client.getActiveVariantPage.mockResolvedValue({
             items: [
                 {
@@ -308,6 +309,17 @@ describe('SellerProductAgentService', () => {
                     sku: 'SKU-1',
                     sellerSku: null,
                     price: 150000,
+                    available: 12,
+                    thumbnailUrl: 'https://cdn.test/shirt-m.jpg',
+                },
+                {
+                    productId: 'product-1',
+                    productName: 'Áo thun',
+                    variantId: 'variant-2',
+                    variantName: 'Trắng / L',
+                    sku: 'SKU-2',
+                    sellerSku: null,
+                    price: 140000,
                     available: 12,
                 },
             ],
@@ -323,8 +335,33 @@ describe('SellerProductAgentService', () => {
         });
 
         expect(result).toMatchObject({
-            kind: 'clarification',
-            message: expect.stringContaining('Áo thun — Đen / M'),
+            kind: 'clearance_skipped',
+            message:
+                'Có **2 SKU** đạt bộ lọc tồn và số bán. Chưa thể tạo đề xuất giảm giá.',
+            clearanceSkipped: {
+                type: 'CLEARANCE_SKIPPED',
+                minimumPrice: 150000,
+                variants: [
+                    {
+                        productId: 'product-1',
+                        variantId: 'variant-1',
+                        variantName: 'Đen / M',
+                        sku: 'SKU-1',
+                        currentPrice: 150000,
+                        thumbnailUrl: 'https://cdn.test/shirt-m.jpg',
+                        reason: 'AT_OR_BELOW_FLOOR',
+                    },
+                    {
+                        productId: 'product-1',
+                        variantId: 'variant-2',
+                        variantName: 'Trắng / L',
+                        sku: 'SKU-2',
+                        currentPrice: 140000,
+                        thumbnailUrl: null,
+                        reason: 'AT_OR_BELOW_FLOOR',
+                    },
+                ],
+            },
         });
         expect(repository.createActionProposal).not.toHaveBeenCalled();
     });

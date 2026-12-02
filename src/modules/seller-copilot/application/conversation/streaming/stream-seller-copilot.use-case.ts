@@ -260,6 +260,7 @@ export class StreamSellerCopilotUseCase {
             answerStatusReason = 'provider_error';
         }
         let assistantResponseStreamed = false;
+        let hasClearanceSkippedInsight = false;
         let actionProposalMetadata:
             | NonNullable<
                   Parameters<
@@ -462,7 +463,21 @@ export class StreamSellerCopilotUseCase {
                                 );
                                 signal.throwIfAborted();
                             }
-                            if (preparedAction.kind === 'clarification') {
+                            // Card bị bỏ qua là dữ liệu chỉ đọc, không tham gia danh sách proposal có thể xác nhận.
+                            if (
+                                'clearanceSkipped' in preparedAction &&
+                                preparedAction.clearanceSkipped
+                            ) {
+                                insights = [
+                                    ...insights,
+                                    preparedAction.clearanceSkipped,
+                                ];
+                                hasClearanceSkippedInsight = true;
+                            }
+                            if (
+                                preparedAction.kind === 'clarification' ||
+                                preparedAction.kind === 'clearance_skipped'
+                            ) {
                                 assistantReply = preparedAction.message;
                             } else if (
                                 'proposal' in preparedAction ||
@@ -549,22 +564,7 @@ export class StreamSellerCopilotUseCase {
                                     'skippedCount' in preparedAction
                                         ? preparedAction.skippedCount
                                         : 0;
-                                const skippedVariants =
-                                    'skippedVariants' in preparedAction &&
-                                    Array.isArray(
-                                        preparedAction.skippedVariants,
-                                    )
-                                        ? preparedAction.skippedVariants
-                                        : [];
-                                const skippedMessage = skippedVariants.length
-                                    ? ` Đã bỏ qua: ${skippedVariants
-                                          .map(
-                                              ({ name, reason }) =>
-                                                  `${name}: ${reason}`,
-                                          )
-                                          .join(' · ')}`
-                                    : '';
-                                assistantReply = `Mình đã chuẩn bị ${actionProposalsMetadata.length} đề xuất${skippedCount ? `; ${skippedCount} dòng vượt giới hạn lưu kho nên chưa có đề xuất` : ''}.${skippedMessage} Chọn từng dòng hoặc xác nhận các dòng bạn đã chọn.`;
+                                assistantReply = `Mình đã chuẩn bị ${actionProposalsMetadata.length} đề xuất${skippedCount ? ` và bỏ qua ${skippedCount} dòng vượt giới hạn lưu kho` : ''}. Chọn từng dòng hoặc xác nhận các dòng bạn đã chọn.`;
                                 actionProposalEvents.push({
                                     type: 'action_batch_proposed',
                                     batchId: preparedAction.batchId,
@@ -676,6 +676,10 @@ export class StreamSellerCopilotUseCase {
         if (!assistantResponseStreamed && assistantReply) {
             // Các nhánh direct/fallback không có delta dùng một token hoàn chỉnh; tránh lặp câu khi adapter đã stream nội dung.
             yield { type: 'token', text: assistantReply };
+        }
+        if (hasClearanceSkippedInsight) {
+            // Client thay cả mảng insight theo event, nên giữ cả card tra cứu đã phát trong câu hỏi ghép.
+            yield { type: 'insight', items: insights };
         }
 
         // Phát event done để client biết đã hoàn tất; client có thể dọn dẹp trạng thái loading.

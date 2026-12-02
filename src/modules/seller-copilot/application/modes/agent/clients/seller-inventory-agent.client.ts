@@ -22,6 +22,7 @@ export interface SellerActiveVariantRecord {
     sellerSku: string | null;
     price: number;
     available: number;
+    thumbnailUrl?: string | null;
 }
 
 // Adapter service-to-service cho truy vấn candidate và cập nhật tồn khả dụng.
