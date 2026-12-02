@@ -131,6 +131,7 @@ export function buildSellerCopilotInsights(input: {
     visualizationTypes: SellerCopilotVisualizationType[];
     dashboard?: SellerDashboardSnapshot;
     productCatalog?: SellerCopilotProductCatalogSnapshot;
+    orderDetailsInPeriod?: boolean;
     account?: SellerCopilotProfile;
     shop: SellerCopilotShopProfile;
 }): SellerCopilotInsight[] {
@@ -426,11 +427,13 @@ export function buildSellerCopilotInsights(input: {
                 visualizationType === 'return_orders') &&
             input.dashboard
         ) {
-            // Danh sách hoàn trả lấy từ truy vấn riêng để không bị lẫn với danh sách đơn mới nhất.
+            // Phân biệt trang gần đây theo kỳ, lịch sử không giới hạn kỳ và danh sách hoàn trả.
             const sourceOrders =
                 visualizationType === 'return_orders'
                     ? input.dashboard.recentReturnOrders
-                    : input.dashboard.latestOrders;
+                    : input.orderDetailsInPeriod
+                      ? (input.dashboard.orderPeriod?.latestOrders ?? [])
+                      : input.dashboard.latestOrders;
             const orders = sourceOrders
                 .map(toSellerCopilotOrderInsight)
                 .filter(
@@ -451,7 +454,9 @@ export function buildSellerCopilotInsights(input: {
                               hasMore:
                                   input.dashboard.recentReturnOrdersHasMore,
                           }
-                        : {}),
+                        : input.orderDetailsInPeriod
+                          ? { hasMore: input.dashboard.orderPeriod?.hasMore }
+                          : {}),
                 });
             }
             continue;

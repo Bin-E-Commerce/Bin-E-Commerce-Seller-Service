@@ -31,7 +31,12 @@ const SHOP_DATA_INTENTS_BY_DOMAIN: Record<
     string,
     readonly SellerQuestionShopDataIntent[]
 > = {
-    'seller-revenue': ['revenue_total', 'revenue_comparison', 'revenue_trend'],
+    'seller-revenue': [
+        'revenue_total',
+        'revenue_comparison',
+        'revenue_trend',
+        'revenue_recognition',
+    ],
     'seller-products-inventory': [
         'product_count',
         'in_stock_product_count',
@@ -48,6 +53,10 @@ const SHOP_DATA_INTENTS_BY_DOMAIN: Record<
     'seller-orders': [
         'actionable_orders',
         'order_status_count',
+        'order_total',
+        'pending_confirmation_count',
+        'pending_return_count',
+        'recent_orders',
         'completed_orders',
         'completed_order_list',
         'delivered_orders',

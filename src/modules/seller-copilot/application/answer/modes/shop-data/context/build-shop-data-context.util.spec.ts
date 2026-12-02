@@ -74,6 +74,24 @@ describe('buildShopDataAnswerContext', () => {
         expect(context).not.toHaveProperty('actionableOrders');
     });
 
+    // Hỏi đếm và liệt kê trong cùng lượt phải giữ aggregate lẫn danh sách đúng trạng thái.
+    it('should keep cancelled order details alongside a count', () => {
+        // Arrange / Act
+        const context = buildShopDataAnswerContext(
+            snapshot,
+            { revenue: false, orders: true, products: false },
+            { orders: ['count', 'cancelled'], products: [] },
+        );
+
+        // Assert
+        expect(context.orderStatusCounts).toEqual({ all: 5, completed: 4 });
+        expect(context.cancelledOrders).toEqual([
+            { orderNumber: 'cancelled-1', cancelReason: 'Khách đổi ý' },
+        ]);
+        expect(context.cancelledOrdersHasMore).toBe(false);
+        expect(context).not.toHaveProperty('latestOrders');
+    });
+
     // Danh sách hoàn thành và hàng đợi thao tác phải lấy đúng read model riêng.
     it('should keep status-specific order lists separate', () => {
         // Arrange / Act
@@ -141,8 +159,8 @@ describe('buildShopDataAnswerContext', () => {
         expect(context).not.toHaveProperty('productCatalog');
     });
 
-    // Hết hàng ở cấp biến thể phải dùng cùng danh sách đã lọc cho câu trả lời và card, không suy ra từ KPI sản phẩm.
-    it('should provide the exact out-of-stock variants used by the card', () => {
+    // Câu hỏi gộp hai nhóm tồn vẫn phải gửi đúng từng tập variant được dùng cho card và phần chữ.
+    it('should provide distinct out-of-stock and low-stock groups in the same answer', () => {
         // Arrange
         const catalog = {
             totalCount: 1,
@@ -177,6 +195,12 @@ describe('buildShopDataAnswerContext', () => {
                     resolvedQuestion: 'Sản phẩm nào đã hết hàng?',
                     shopDataIntent: 'out_of_stock_products' as const,
                 },
+                {
+                    requestType: 'READ_QUERY' as const,
+                    domain: 'seller-products-inventory',
+                    resolvedQuestion: 'Biến thể nào sắp hết hàng?',
+                    shopDataIntent: 'low_stock_products' as const,
+                },
             ],
             orders: [],
             products: ['low-stock' as const],
@@ -191,17 +215,30 @@ describe('buildShopDataAnswerContext', () => {
         );
 
         // Assert
-        expect(context.stockAlerts).toEqual({
-            kind: 'out_of_stock',
-            variants: [
-                {
-                    productName: 'Áo thể thao',
-                    variantName: 'Size S',
-                    available: 0,
-                },
-            ],
-            hasMore: false,
-        });
+        expect(context.stockAlerts).toEqual([
+            {
+                kind: 'out_of_stock',
+                variants: [
+                    {
+                        productName: 'Áo thể thao',
+                        variantName: 'Size S',
+                        available: 0,
+                    },
+                ],
+                hasMore: false,
+            },
+            {
+                kind: 'low_stock',
+                variants: [
+                    {
+                        productName: 'Áo thể thao',
+                        variantName: 'Size M',
+                        available: 4,
+                    },
+                ],
+                hasMore: false,
+            },
+        ]);
         expect(context.productMetrics).not.toHaveProperty('outOfStockProducts');
     });
 

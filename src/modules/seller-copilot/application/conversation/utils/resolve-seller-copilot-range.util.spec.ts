@@ -105,5 +105,27 @@ describe('resolveSellerCopilotRange', () => {
         // Arrange / Act / Assert
         expect(resolveSellerCopilotRange('Doanh thu 15 ngày qua')).toBeNull();
         expect(resolveSellerCopilotRange('Doanh thu năm ngoái')).toBeNull();
+        expect(resolveSellerCopilotRange('Doanh thu 17 ngày qua')).toBeNull();
+        expect(resolveSellerCopilotRange('Doanh thu 130 ngày qua')).toBeNull();
+    });
+
+    // Câu gốc có quyền chốt kỳ; chỉ dùng kỳ diễn giải khi seller bỏ mốc ở câu nối tiếp.
+    it('inherits a period only when the current question does not state one', () => {
+        expect(
+            resolveSellerCopilotRange(
+                'Doanh thu hôm qua?',
+                undefined,
+                undefined,
+                'Doanh thu 30 ngày qua?',
+            ),
+        ).toBeNull();
+        expect(
+            resolveSellerCopilotRange(
+                'Còn số đơn?',
+                undefined,
+                undefined,
+                'Số đơn 7 ngày qua?',
+            ),
+        ).toBe('7d');
     });
 });

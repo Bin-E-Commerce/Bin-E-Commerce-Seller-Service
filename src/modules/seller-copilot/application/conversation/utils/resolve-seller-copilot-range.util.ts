@@ -2,12 +2,26 @@
 import type { SellerCopilotRange } from '@/modules/seller-copilot/application/conversation/types/seller-copilot.types';
 import type { SellerDashboardRange } from '@/modules/seller-dashboard/application/types/seller-dashboard.types';
 
-// Chuẩn hóa một số cách nói phổ biến trước khi kiểm tra period; không cố đoán ngày tùy ý từ câu hỏi.
+// Dùng kỳ hiện tại trước; câu diễn giải chỉ bổ sung kỳ được kế thừa khi câu hiện tại không nêu mốc.
 export function resolveSellerCopilotRange(
     message: string,
     legacyRange?: SellerCopilotRange,
     now = new Date(),
+    resolvedQuestion = '',
 ): SellerDashboardRange | null {
+    const explicitRange = resolveExplicitRange(message, now);
+    if (explicitRange !== undefined) return explicitRange;
+    const inheritedRange = resolveExplicitRange(resolvedQuestion, now);
+    return inheritedRange === undefined
+        ? (legacyRange ?? '30d')
+        : inheritedRange;
+}
+
+// Trả undefined khi câu không chọn kỳ, null khi có kỳ nhưng dashboard chưa hỗ trợ.
+function resolveExplicitRange(
+    message: string,
+    now: Date,
+): SellerDashboardRange | null | undefined {
     const normalized = message
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/gu, '')
@@ -57,23 +71,24 @@ export function resolveSellerCopilotRange(
     }
 
     // Chỉ nhận các mốc được dashboard hỗ trợ; câu thời gian không rõ không bị âm thầm đổi thành một kỳ khác.
-    if (/90\s*ngay|ba thang|3 thang/iu.test(normalized)) return '90d';
-    if (/7\s*ngay|mot tuan|1 tuan|tuan qua|tuan nay/iu.test(normalized)) {
+    if (/\b(?:90\s*ngay|ba thang|3 thang)\b/iu.test(normalized)) return '90d';
+    if (
+        /\b(?:7\s*ngay|mot tuan|1 tuan|tuan qua|tuan nay)\b/iu.test(normalized)
+    ) {
         return '7d';
     }
-    if (/30\s*ngay|mot thang|1 thang/iu.test(normalized)) {
+    if (/\b(?:30\s*ngay|mot thang|1 thang)\b/iu.test(normalized)) {
         return '30d';
     }
 
     // Mốc có nêu nhưng nằm ngoài tập dashboard không được tráo thành 30 ngày; caller sẽ hỏi lại thay vì báo sai kỳ.
     if (
-        /\d+\s*ngay|hom nay|hom qua|tuan truoc|quy|nam nay|nam truoc|nam ngoai/iu.test(
+        /\b(?:\d+\s*ngay|hom nay|hom qua|tuan truoc|quy\s+(?:[1-4]|nay|truoc)|nam nay|nam truoc|nam ngoai)\b/iu.test(
             normalized,
         )
     ) {
         return null;
     }
 
-    // Client cũ vẫn gửi range; request mới không có field này nên dùng mặc định ổn định 30 ngày.
-    return legacyRange ?? '30d';
+    return undefined;
 }

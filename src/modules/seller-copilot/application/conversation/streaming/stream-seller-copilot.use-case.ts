@@ -681,7 +681,7 @@ export class StreamSellerCopilotUseCase {
     }
 
     // Định tuyến, nạp context và tạo câu trả lời cho các task đọc; mutation không bao giờ đi qua helper này.
-    // Tài liệu trong Agent được trả về thành handoff rõ ràng, còn domain lạ dừng trước mọi I/O để fail closed.
+    // Hai mode dữ liệu trả handoff rõ ràng cho câu hỏi tài liệu; domain lạ dừng trước mọi I/O để fail closed.
     private async *answerReadTasks(input: {
         preparedChat: PreparedSellerCopilotChat;
         request: SellerCopilotRequest;
@@ -727,9 +727,10 @@ export class StreamSellerCopilotUseCase {
             blocked,
         });
 
-        // Knowledge chỉ được đọc trong mode Tài liệu; Agent báo đúng nơi chuyển đến và không trộn task với dữ liệu shop.
+        // Chuyển đúng nguồn trước mọi I/O, kể cả khi yêu cầu có cả task dữ liệu hoặc preview đi kèm.
         if (
-            input.interactionMode === 'agent' &&
+            (input.interactionMode === 'agent' ||
+                input.interactionMode === 'shop_data') &&
             routing.wrongSourceTasks.some(
                 (task) => domainKinds.get(task.domain ?? '') === 'knowledge',
             )

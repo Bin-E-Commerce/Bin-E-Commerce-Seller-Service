@@ -45,6 +45,11 @@ export interface OrderDashboardSnapshot {
         }>;
         createdAt: string;
     }>;
+    orderPeriod?: {
+        totalCount: number;
+        latestOrders: OrderDashboardSnapshot['latestOrders'];
+        hasMore: boolean;
+    };
     recentReturnOrders: OrderDashboardSnapshot['latestOrders'];
     recentReturnOrdersHasMore: boolean;
     actionableOrders: OrderDashboardSnapshot['latestOrders'];
@@ -77,10 +82,11 @@ export class OrderDashboardClient {
         this.token = config.get<string>('INTERNAL_SERVICE_TOKEN', '');
     }
 
-    // Gọi Order Service bằng shared token và fail fast khi downstream không sẵn sàng.
+    // Gọi Order Service bằng shared token; chỉ yêu cầu thống kê bổ sung theo kỳ khi BinGPT cần.
     async getSnapshot(
         shopId: string,
         range: SellerDashboardDateRange,
+        includeOrderPeriod = false,
     ): Promise<OrderDashboardSnapshot> {
         const params = new URLSearchParams({
             shopId,
@@ -89,6 +95,7 @@ export class OrderDashboardClient {
             previousFrom: range.previousFrom,
             previousTo: range.previousTo,
         });
+        if (includeOrderPeriod) params.set('includeOrderPeriod', 'true');
 
         const response = await fetch(
             `${this.baseUrl}/api/v1/internal/orders/seller-dashboard?${params}`,

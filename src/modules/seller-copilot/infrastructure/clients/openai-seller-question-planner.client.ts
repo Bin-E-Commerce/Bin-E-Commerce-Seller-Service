@@ -27,14 +27,18 @@ const PLANNER_ENDPOINT = 'https://api.openai.com/v1/chat/completions';
 const MAX_COMPLETION_TOKENS = 1600;
 
 @Injectable()
-export class OpenAiSellerQuestionPlannerClient implements SellerQuestionPlannerPort {
+export class OpenAiSellerQuestionPlannerClient
+    implements SellerQuestionPlannerPort
+{
     // Cho phép inject fetcher để test lỗi/response mà không gọi mạng; production mặc định dùng fetch chuẩn.
     constructor(
         private readonly options: OpenAiSellerQuestionPlannerOptions,
         private readonly fetcher: FetchLike = fetch,
     ) {}
 
-    // Gửi câu hiện tại, context đã giới hạn và registry; không gửi shopId, dữ liệu live hay nội dung tài liệu.
+    // Gửi câu hiện tại, lịch sử đã giới hạn và registry, không đưa dữ liệu shop hoặc tài liệu vào planner.
+    // Dùng cùng mode cho input và schema để yêu cầu chuyển mode vẫn giữ đúng domain mà không gắn intent live ngoài phạm vi.
+    // Hủy request theo tín hiệu caller và phân biệt lỗi provider với output không đọc được.
     async classify(input: {
         question: string;
         history: Array<{ role: 'user' | 'assistant'; content: string }>;
@@ -47,6 +51,7 @@ export class OpenAiSellerQuestionPlannerClient implements SellerQuestionPlannerP
             return { kind: 'failure', reason: 'AI_NOT_CONFIGURED' };
         }
 
+        const interactionMode = input.interactionMode ?? 'chat';
         let response: Response;
         const timeoutSignal = AbortSignal.timeout(this.options.timeoutMs);
         const requestSignal = input.signal
@@ -71,7 +76,10 @@ export class OpenAiSellerQuestionPlannerClient implements SellerQuestionPlannerP
                         json_schema: {
                             name: 'seller_question_plan',
                             strict: true,
-                            schema: buildPlannerResponseSchema(input.registry),
+                            schema: buildPlannerResponseSchema(
+                                input.registry,
+                                interactionMode,
+                            ),
                         },
                     },
                     messages: [
@@ -86,8 +94,7 @@ export class OpenAiSellerQuestionPlannerClient implements SellerQuestionPlannerP
                             content: JSON.stringify({
                                 recentConversation: input.history,
                                 currentQuestion: input.question,
-                                interactionMode:
-                                    input.interactionMode ?? 'chat',
+                                interactionMode,
                             }),
                         },
                     ],
@@ -164,15 +171,29 @@ export class OpenAiSellerQuestionPlannerClient implements SellerQuestionPlannerP
     }
 }
 
-// Chỉ cho model chọn request type/domain đã khai báo; backend validator kiểm tra lại cặp này.
+// Khóa request type/domain theo registry để model vẫn phân loại được câu hỏi cần chuyển mode.
+// Chỉ Dữ liệu shop và Agent được chọn intent live; các mode còn lại phải trả null ngay từ schema.
+// Validator backend vẫn kiểm tra quan hệ giữa từng request type, domain và intent trước khi định tuyến.
 function buildPlannerResponseSchema(
     registry: SellerQuestionCapabilityRegistry,
+    interactionMode: NonNullable<
+        Parameters<SellerQuestionPlannerPort['classify']>[0]['interactionMode']
+    >,
 ): Record<string, unknown> {
     // Registry là danh sách cho phép duy nhất; không cho model tự phát minh request type hoặc domain.
     const requestTypes = registry.requestTypes.map((item) => item.code);
 
     // Lấy danh sách domain từ registry; domain có thể là null nếu task không cần domain.
     const domains = registry.domains.map((domain) => domain.code);
+
+    // Domain live vẫn hợp lệ ngoài mode đọc dữ liệu vì backend cần nó để hướng dẫn chuyển mode.
+    const shopDataIntentSchema =
+        interactionMode === 'shop_data' || interactionMode === 'agent'
+            ? {
+                  type: ['string', 'null'],
+                  enum: [...SELLER_QUESTION_SHOP_DATA_INTENTS, null],
+              }
+            : { type: 'null' };
 
     return {
         type: 'object',
@@ -211,10 +232,7 @@ function buildPlannerResponseSchema(
                             enum: [...domains, null],
                         },
                         resolvedQuestion: { type: 'string' },
-                        shopDataIntent: {
-                            type: ['string', 'null'],
-                            enum: [...SELLER_QUESTION_SHOP_DATA_INTENTS, null],
-                        },
+                        shopDataIntent: shopDataIntentSchema,
                     },
                 },
             },
@@ -262,6 +280,7 @@ export function buildSellerQuestionPlannerInstructions(
         'RANH GIỚI GIỮA CÁC DOMAIN GẦN NGHĨA',
         '- seller-revenue dùng khi người bán cần con số tổng hợp live trên dashboard hoặc xu hướng doanh thu theo kỳ. Nếu hỏi quy tắc xác định khoản nào được tính, cách ghi nhận, COD hay tiền đã chuyển về shop thì dùng fees-settlement.',
         '- seller-orders: số lượng đơn hoặc dữ liệu/trạng thái của một đơn cụ thể trong shop. order-status chỉ dùng để giải thích ý nghĩa hay quan hệ giữa các trạng thái nói chung; order-processing dùng cho quy trình seller tiếp nhận, chuẩn bị, bàn giao và xử lý đơn.',
+        '- Phân biệt dữ liệu đơn trả hàng với chính sách đổi trả. “Các đơn trả hàng là đơn nào và lý do gì?” hỏi dữ liệu đơn của shop, nên chọn READ_QUERY/seller-orders và dùng return_orders trong shop_data hoặc agent. “Người bán xử lý yêu cầu đổi trả như thế nào?” hỏi quy trình, nên chọn READ_QUERY/returns-refunds.',
         '- seller-products-inventory: danh sách/thông tin sản phẩm, tồn kho và sản phẩm bán chạy/top sản phẩm. Không dùng seller-revenue chỉ vì câu hỏi về sản phẩm có nhắc doanh số hoặc doanh thu của từng sản phẩm.',
         '- fees-settlement: quy tắc tính phí giao hàng/COD, ghi nhận khoản thu, phân biệt đã thu tiền với tiền đã chuyển cho shop, cùng chính sách và giới hạn đối soát. Nếu hỏi “đơn báo đã thu tiền, vậy tiền đã chuyển về shop chưa?” thì chọn fees-settlement; nếu hỏi “doanh thu shop 30 ngày này bao nhiêu?” thì chọn seller-revenue. Không dùng fees-settlement cho con số doanh thu dashboard live của một kỳ.',
         '- shipping: cấu hình giao nhận, địa chỉ lấy hàng, điều kiện shop sẵn sàng giao, báo giá và vận đơn. order-processing là các bước shop xử lý đơn; seller-center-troubleshooting là hỏi vị trí màn hình hoặc cách tìm chức năng trong giao diện.',

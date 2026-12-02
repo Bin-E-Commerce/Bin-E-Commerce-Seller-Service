@@ -13,7 +13,9 @@ type SellerDashboardSnapshot = Awaited<
     ReturnType<SellerDashboardService['getOverview']>
 >;
 
-// Chuyển snapshot đầy đủ thành context tối thiểu theo revenue/order/product đã được planner route.
+// Chọn KPI, danh sách đơn và nhóm cảnh báo từ snapshot đã giới hạn theo shop.
+// Mỗi intent giữ dữ liệu riêng để câu hỏi nhiều ý không làm mất danh sách hoặc trộn nhóm tồn kho.
+// Chỉ lấy số liệu bán theo kỳ và báo phạm vi thiếu khi nguồn bị giới hạn.
 export function buildShopDataAnswerContext(
     snapshot: SellerDashboardSnapshot,
     requestedDomains: {
@@ -54,72 +56,97 @@ export function buildShopDataAnswerContext(
             : {}),
     };
 
-    // Intent theo trạng thái chỉ nhận snapshot đã lọc ở Order Service; latestOrders là mẫu gần đây có giới hạn, chỉ phục vụ overview/detail.
-    // Vì vậy câu đếm chỉ nhận aggregate và danh sách hoàn/đã giao/đã hoàn thành không được suy ra bằng cách lọc mẫu latestOrders.
     const orderPresentations = presentation?.orders ?? [];
     const productPresentations = presentation?.products ?? [];
-    const requestedOutOfStock =
-        presentation?.tasks?.some(
-            (task) => task.shopDataIntent === 'out_of_stock_products',
-        ) ?? false;
-    const requestedLowStock =
-        presentation?.tasks?.some(
-            (task) => task.shopDataIntent === 'low_stock_products',
-        ) ?? false;
-    const stockAlertKind = requestedOutOfStock
-        ? 'out_of_stock'
-        : requestedLowStock
-          ? 'low_stock'
-          : null;
-    const stockAlertResult =
-        stockAlertKind && productCatalog
-            ? resolveProductStockAlerts(productCatalog, stockAlertKind)
-            : undefined;
+    const hasOnlyOrderCount =
+        orderPresentations.length === 1 && orderPresentations[0] === 'count';
+
+    // Hai loại cảnh báo dùng cùng catalog nhưng lọc riêng để ngưỡng và giới hạn hiển thị không chồng lên nhau.
+    const stockAlertRequests = [
+        { intent: 'out_of_stock_products', kind: 'out_of_stock' },
+        { intent: 'low_stock_products', kind: 'low_stock' },
+    ] as const;
+    const stockAlerts =
+        products && productCatalog
+            ? stockAlertRequests
+                  .filter(({ intent }) =>
+                      presentation?.tasks?.some(
+                          (task) => task.shopDataIntent === intent,
+                      ),
+                  )
+                  .map(({ kind }) => {
+                      const result = resolveProductStockAlerts(
+                          productCatalog,
+                          kind,
+                      );
+                      return {
+                          kind,
+                          variants: result.items.map((item) => ({
+                              productName: item.productName,
+                              variantName: item.variantName,
+                              available: item.stock,
+                          })),
+                          hasMore: result.hasMore,
+                      };
+                  })
+            : [];
+
+    // Giữ aggregate khi đếm đơn và thêm đúng danh sách nếu câu hỏi yêu cầu cả hai.
+    // latestOrders chỉ phục vụ tổng quan/chi tiết; các danh sách trạng thái lấy từ snapshot đã lọc của Order Service.
+    const asksForPeriodTotal = presentation?.tasks?.some(
+        (task) => task.shopDataIntent === 'order_total',
+    );
+    const asksForPeriodOrders = presentation?.tasks?.some(
+        (task) => task.shopDataIntent === 'recent_orders',
+    );
     const orderContext = orders
-        ? orderPresentations.includes('count')
-            ? { orderStatusCounts: snapshot.orderStatusCounts }
-            : {
-                  orderStatusCounts: snapshot.orderStatusCounts,
-                  ...(orderPresentations.includes('returns')
-                      ? {
-                            recentReturnOrders: snapshot.recentReturnOrders,
-                            recentReturnOrdersHasMore:
-                                snapshot.recentReturnOrdersHasMore,
-                        }
-                      : {}),
-                  ...(orderPresentations.includes('actionable')
-                      ? {
-                            actionableOrders: snapshot.actionableOrders,
-                            actionableOrdersHasMore:
-                                snapshot.actionableOrdersHasMore,
-                        }
-                      : {}),
-                  ...(orderPresentations.includes('cancelled')
-                      ? {
-                            cancelledOrders: snapshot.cancelledOrders,
-                            cancelledOrdersHasMore:
-                                snapshot.cancelledOrdersHasMore,
-                        }
-                      : {}),
-                  ...(orderPresentations.includes('delivered-list')
-                      ? {
-                            deliveredOrders: snapshot.deliveredOrders,
-                            deliveredOrdersHasMore:
-                                snapshot.deliveredOrdersHasMore,
-                        }
-                      : {}),
-                  ...(orderPresentations.includes('completed-list')
-                      ? {
-                            completedOrders: snapshot.completedOrders,
-                            completedOrdersHasMore:
-                                snapshot.completedOrdersHasMore,
-                        }
-                      : {}),
-                  ...(orderPresentations.includes('details') ||
-                  orderPresentations.includes('overview')
-                      ? { latestOrders: snapshot.latestOrders }
-                      : {}),
-              }
+        ? {
+              orderStatusCounts: snapshot.orderStatusCounts,
+              ...(asksForPeriodTotal
+                  ? { totalOrdersInPeriod: snapshot.orderPeriod?.totalCount }
+                  : {}),
+              ...(orderPresentations.includes('returns')
+                  ? {
+                        recentReturnOrders: snapshot.recentReturnOrders,
+                        recentReturnOrdersHasMore:
+                            snapshot.recentReturnOrdersHasMore,
+                    }
+                  : {}),
+              ...(orderPresentations.includes('actionable')
+                  ? {
+                        actionableOrders: snapshot.actionableOrders,
+                        actionableOrdersHasMore:
+                            snapshot.actionableOrdersHasMore,
+                    }
+                  : {}),
+              ...(orderPresentations.includes('cancelled')
+                  ? {
+                        cancelledOrders: snapshot.cancelledOrders,
+                        cancelledOrdersHasMore: snapshot.cancelledOrdersHasMore,
+                    }
+                  : {}),
+              ...(orderPresentations.includes('delivered-list')
+                  ? {
+                        deliveredOrders: snapshot.deliveredOrders,
+                        deliveredOrdersHasMore: snapshot.deliveredOrdersHasMore,
+                    }
+                  : {}),
+              ...(orderPresentations.includes('completed-list')
+                  ? {
+                        completedOrders: snapshot.completedOrders,
+                        completedOrdersHasMore: snapshot.completedOrdersHasMore,
+                    }
+                  : {}),
+              ...(asksForPeriodOrders
+                  ? {
+                        latestOrders: snapshot.orderPeriod?.latestOrders,
+                        latestOrdersHasMore: snapshot.orderPeriod?.hasMore,
+                    }
+                  : orderPresentations.includes('details') ||
+                      orderPresentations.includes('overview')
+                    ? { latestOrders: snapshot.latestOrders }
+                    : {}),
+          }
         : {};
 
     // Catalog/list/low-stock không cần top ranking; chỉ câu hỏi “đã bán/bán chạy” nhận danh sách sản phẩm theo doanh số.
@@ -143,8 +170,8 @@ export function buildShopDataAnswerContext(
         timezone: snapshot.timezone,
         range: snapshot.range,
         kpis,
-        ...(orders ? orderContext : {}),
-        ...(orders && !orderPresentations.includes('count')
+        ...orderContext,
+        ...(orders && !hasOnlyOrderCount
             ? { pendingReturns: snapshot.kpis.pendingReturns }
             : {}),
         ...(revenue ? { revenueTrend: snapshot.revenueTrend } : {}),
@@ -155,24 +182,11 @@ export function buildShopDataAnswerContext(
                       activeProducts: snapshot.kpis.activeProducts,
                       inStockProducts: snapshot.kpis.inStockProducts,
                       stockUnits: snapshot.kpis.stockUnits,
-                      fullyOutOfStockProducts:
-                          snapshot.kpis.outOfStockProducts,
+                      fullyOutOfStockProducts: snapshot.kpis.outOfStockProducts,
                   },
               }
             : {}),
-        ...(stockAlertResult && stockAlertKind
-            ? {
-                  stockAlerts: {
-                      kind: stockAlertKind,
-                      variants: stockAlertResult.items.map((item) => ({
-                          productName: item.productName,
-                          variantName: item.variantName,
-                          available: item.stock,
-                      })),
-                      hasMore: stockAlertResult.hasMore,
-                  },
-              }
-            : {}),
+        ...(stockAlerts.length ? { stockAlerts } : {}),
         ...(productPresentations.includes('count')
             ? { productCount: snapshot.kpis.catalogProducts }
             : {}),

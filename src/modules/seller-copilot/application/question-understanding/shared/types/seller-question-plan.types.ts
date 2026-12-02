@@ -30,7 +30,11 @@ export type SellerContextRelation = (typeof SELLER_CONTEXT_RELATIONS)[number];
 
 // Chế độ này định hình cách giải đáp, độc lập với ý định nghiệp vụ và nguồn dữ liệu.
 export type SellerQuestionResponseMode =
-    'ANSWER' | 'ELABORATE' | 'GIVE_EXAMPLE' | 'COMPARE' | 'SUMMARIZE';
+    | 'ANSWER'
+    | 'ELABORATE'
+    | 'GIVE_EXAMPLE'
+    | 'COMPARE'
+    | 'SUMMARIZE';
 
 // Trạng thái cho biết kết quả phân loại có thể chuyển tiếp hay cần xử lý đặc biệt.
 export const SELLER_QUESTION_PLAN_STATUSES = [
@@ -73,6 +77,7 @@ export const SELLER_QUESTION_SHOP_DATA_INTENTS = [
     'revenue_total',
     'revenue_comparison',
     'revenue_trend',
+    'revenue_recognition',
     'product_count',
     'in_stock_product_count',
     'stock_unit_count',
@@ -86,6 +91,10 @@ export const SELLER_QUESTION_SHOP_DATA_INTENTS = [
     'product_overview',
     'actionable_orders',
     'order_status_count',
+    'order_total',
+    'pending_confirmation_count',
+    'pending_return_count',
+    'recent_orders',
     'completed_orders',
     'completed_order_list',
     'delivered_orders',

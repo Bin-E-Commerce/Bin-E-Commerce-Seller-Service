@@ -112,6 +112,9 @@ describe('OpenAiSellerQuestionPlannerClient', () => {
             'requestType mô tả người dùng muốn làm gì',
         );
         expect(requestBody.messages[0]?.content).toContain(
+            '“Các đơn trả hàng là đơn nào và lý do gì?” hỏi dữ liệu đơn của shop',
+        );
+        expect(requestBody.messages[0]?.content).toContain(
             'rule này mở rộng SMALL_TALK',
         );
         expect(requestBody.messages[0]?.content).toContain(
@@ -215,21 +218,72 @@ describe('OpenAiSellerQuestionPlannerClient', () => {
                             'shopDataIntent',
                         ],
                         properties: {
-                            shopDataIntent: {
-                                type: ['string', 'null'],
-                                enum: expect.arrayContaining([
-                                    'product_catalog',
-                                    'low_stock_products',
-                                    'out_of_stock_products',
-                                    null,
-                                ]),
-                            },
+                            shopDataIntent: { type: 'null' },
                         },
                     },
                 },
             },
         });
     });
+
+    // Khóa intent live trong Tài liệu nhưng giữ domain doanh thu để backend còn định tuyến chuyển mode.
+    // Agent và Dữ liệu shop vẫn cần các intent nghiệp vụ để chọn đúng truy vấn.
+    it.each([
+        ['knowledge', { type: 'null' }],
+        [
+            'shop_data',
+            { enum: expect.arrayContaining(['revenue_total', null]) },
+        ],
+        ['agent', { enum: expect.arrayContaining(['revenue_total', null]) }],
+    ] as const)(
+        'should scope live intents to the %s mode schema',
+        async (interactionMode, expectedIntent) => {
+            // Arrange
+            const mockFetch = jest
+                .fn()
+                .mockResolvedValue(new Response(null, { status: 503 }));
+            const target = new OpenAiSellerQuestionPlannerClient(
+                { apiKey: 'test-key', model: 'gpt-4.1-mini', timeoutMs: 1000 },
+                mockFetch,
+            );
+
+            // Act
+            await target.classify({
+                question: 'Doanh thu của shop trong 30 ngày qua là bao nhiêu?',
+                history: [],
+                interactionMode,
+                registry,
+            });
+
+            // Assert
+            const [, request] = mockFetch.mock.calls[0] as [
+                string,
+                RequestInit,
+            ];
+            expect(JSON.parse(String(request.body))).toMatchObject({
+                response_format: {
+                    json_schema: {
+                        schema: {
+                            properties: {
+                                tasks: {
+                                    items: {
+                                        properties: {
+                                            domain: {
+                                                enum: expect.arrayContaining([
+                                                    'seller-revenue',
+                                                ]),
+                                            },
+                                            shopDataIntent: expectedIntent,
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            });
+        },
+    );
 
     it('should distinguish HTTP provider errors from invalid structured content', async () => {
         // Arrange

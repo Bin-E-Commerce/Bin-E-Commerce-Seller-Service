@@ -72,14 +72,19 @@ export class LoadSellerCopilotContextService {
         } = routing;
         const readsShopData =
             interactionMode === 'shop_data' || interactionMode === 'agent';
+        // Truy vấn theo kỳ tách khỏi hàng đợi và tổng trạng thái hiện tại để không đổi ý nghĩa của Dashboard.
+        const needsOrderPeriod = answerTasks.some(
+            (task) =>
+                task.shopDataIntent === 'order_total' ||
+                task.shopDataIntent === 'recent_orders',
+        );
         const evidenceGroups: SellerKnowledgeSearchHit[][] = [];
         const contextData: Record<string, unknown> = {};
         const dashboardRange = resolveSellerCopilotRange(
-            [
-                request.message,
-                ...answerTasks.map((task) => task.resolvedQuestion),
-            ].join(' '),
+            request.message,
             request.range,
+            undefined,
+            answerTasks.map((task) => task.resolvedQuestion).join(' '),
         );
 
         // Tháng/năm không được hỗ trợ phải hỏi lại; dùng range mặc định ở đây sẽ tạo số đúng cho sai kỳ.
@@ -114,10 +119,16 @@ export class LoadSellerCopilotContextService {
             const [dashboardResult, profileResult, productCatalogResult] =
                 await Promise.allSettled([
                     liveTasks.length && dashboardRange
-                        ? this.dashboard.getOverview(
-                              preparedChat.ownerUserId,
-                              dashboardRange,
-                          )
+                        ? needsOrderPeriod
+                            ? this.dashboard.getOverview(
+                                  preparedChat.ownerUserId,
+                                  dashboardRange,
+                                  true,
+                              )
+                            : this.dashboard.getOverview(
+                                  preparedChat.ownerUserId,
+                                  dashboardRange,
+                              )
                         : Promise.resolve(undefined),
                     hasProfileQuestion
                         ? this.authUser.getCopilotProfile(
@@ -165,7 +176,7 @@ export class LoadSellerCopilotContextService {
                 );
             }
 
-            // Catalog được giới hạn theo productId đã gắn từ insight backend nếu đây là câu hỏi follow-up.
+            // Catalog chi tiết chỉ giữ đúng product từ insight hoặc đúng mã SKU được người bán chỉ định.
             if (
                 productCatalogResult.status === 'fulfilled' &&
                 productCatalogResult.value
@@ -183,6 +194,41 @@ export class LoadSellerCopilotContextService {
                         items: referencedProducts,
                         totalCount: referencedProducts.length,
                         hasMore: false,
+                    };
+                }
+                // Chỉ giới hạn theo một SKU khi có đúng một task chi tiết; yêu cầu danh sách/ghép nhiều SKU giữ tập dữ liệu riêng.
+                const skuTokens = Array.from(
+                    originalQuestion.matchAll(
+                        /\bSKU(?:\s*[:#]\s*|\s+)["“`]?(?<code>[A-Za-z0-9]+(?:[._/-]?[A-Za-z0-9]+)*)(?![\p{L}\p{N}_/-])/giu,
+                    ),
+                    (match) => match.groups?.code ?? '',
+                ).filter(
+                    (token) =>
+                        /[0-9._/-]/u.test(token) || /^[A-Z]{2,}$/u.test(token),
+                );
+                const explicitSku =
+                    answerTasks.length === 1 &&
+                    answerTasks[0]?.shopDataIntent === 'product_detail' &&
+                    skuTokens.length === 1
+                        ? skuTokens[0]?.toLowerCase()
+                        : undefined;
+                if (explicitSku) {
+                    const matchingProducts = productCatalog.items.filter(
+                        ({ variants }) =>
+                            variants.some(
+                                (variant) =>
+                                    variant.sku.toLowerCase() === explicitSku ||
+                                    variant.sellerSku?.toLowerCase() ===
+                                        explicitSku,
+                            ),
+                    );
+                    if (!matchingProducts.length) {
+                        contextData.productSkuNotFound = true;
+                    }
+                    productCatalog = {
+                        ...productCatalog,
+                        items: matchingProducts,
+                        totalCount: matchingProducts.length,
                     };
                 }
                 contextData.productCatalog = productCatalog;
@@ -214,7 +260,8 @@ export class LoadSellerCopilotContextService {
                 // Không dựng danh sách giả nếu Product Service lỗi; ghi rõ nguồn thiếu để answer không khẳng định catalog đầy đủ.
                 contextData.unavailableSources = [
                     ...((contextData.unavailableSources as
-                        string[] | undefined) ?? []),
+                        | string[]
+                        | undefined) ?? []),
                     'Danh sách sản phẩm và phân loại',
                 ];
                 this.logUnavailableSource(
@@ -232,7 +279,8 @@ export class LoadSellerCopilotContextService {
             } else {
                 contextData.unavailableSources = [
                     ...((contextData.unavailableSources as
-                        string[] | undefined) ?? []),
+                        | string[]
+                        | undefined) ?? []),
                     'Hồ sơ tài khoản/shop',
                 ];
                 this.logUnavailableSource(
@@ -348,8 +396,8 @@ export class LoadSellerCopilotContextService {
         const evidence = selectSellerCopilotEvidence(evidenceGroups);
         const hasContextData = Boolean(
             contextData.liveData ||
-            contextData.profile ||
-            contextData.productCatalog,
+                contextData.profile ||
+                contextData.productCatalog,
         );
         const hasContextPayload = Object.keys(contextData).length > 0;
         const hasUnansweredKnowledge =

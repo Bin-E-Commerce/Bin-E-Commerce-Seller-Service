@@ -23,6 +23,7 @@ import type { LoadedSellerCopilotContext } from '@/modules/seller-copilot/applic
 import type { SellerCopilotShopDataPresentation } from '@/modules/seller-copilot/application/answer/modes/shop-data/types/seller-copilot-shop-data-presentation.types';
 import type { GeneratedSellerCopilotAnswer } from '@/modules/seller-copilot/application/conversation/streaming/types/generated-seller-copilot-answer.types';
 import { buildSellerCopilotInsights } from '@/modules/seller-copilot/application/answer/modes/shop-data/insights/build-seller-copilot-insights.util';
+import { buildShopDataMetricReply } from '@/modules/seller-copilot/application/answer/modes/shop-data/presentation/build-shop-data-metric-reply.util';
 import {
     mapSellerCopilotCitations,
     selectSellerCopilotEvidence,
@@ -120,14 +121,62 @@ export class GenerateGroundedSellerAnswerService {
         let assistantResponseStreamed = false;
         const readsShopData =
             interactionMode === 'shop_data' || interactionMode === 'agent';
+        // Một phép đọc có aggregate xác định trả trực tiếp từ snapshot; câu ghép vẫn qua bước tổng hợp.
+        const metricReply =
+            readsShopData && shopSnapshot && answerTasks.length === 1
+                ? buildShopDataMetricReply(
+                      answerTasks[0]?.shopDataIntent,
+                      shopSnapshot,
+                  )
+                : undefined;
+        const asksForPeriodTotal = answerTasks.some(
+            (task) => task.shopDataIntent === 'order_total',
+        );
+        const orderDetailsInPeriod = answerTasks.some(
+            (task) => task.shopDataIntent === 'recent_orders',
+        );
 
         // Không gọi model khi không có nguồn shop cần thiết hoặc knowledge-only không có tài liệu làm căn cứ.
         if (contextData.rangeClarification) {
             // Use case đã chuẩn bị câu hỏi làm rõ; không được gọi model bằng một range mặc định.
+        } else if (contextData.productSkuNotFound) {
+            // Catalog đã lọc theo SKU; không cho model chọn sản phẩm khác hoặc lặp lại dữ liệu từ history.
+            assistantReply = productCatalog?.hasMore
+                ? 'Mình chưa tìm thấy SKU này trong phần danh mục đã tải. Bạn kiểm tra lại mã rồi gửi lại giúp mình nhé.'
+                : 'Mình không tìm thấy SKU này trong danh mục của shop. Bạn kiểm tra lại mã rồi gửi lại giúp mình nhé.';
+            answerStatus = 'unsupported';
+            answerStatusReason = 'insufficient_evidence';
+        } else if (metricReply) {
+            // Nội dung, nguồn và card cùng lấy từ snapshot; đơn gần đây chỉ lấy trang đã lọc theo kỳ.
+            assistantReply = metricReply;
+            dataSources = [
+                { kind: 'live_data', label: 'Dữ liệu live của shop' },
+            ];
+            insights = buildSellerCopilotInsights({
+                visualizationTypes:
+                    shopDataPresentation?.visualizationTypes ?? [],
+                dashboard: shopSnapshot,
+                orderDetailsInPeriod,
+                shop: preparedChat.shopProfile,
+            });
+            yield { type: 'data_sources', items: dataSources };
+            if (insights.length) yield { type: 'insight', items: insights };
+        } else if (
+            readsShopData &&
+            shopSnapshot &&
+            (asksForPeriodTotal || orderDetailsInPeriod) &&
+            !shopSnapshot.orderPeriod
+        ) {
+            // Có snapshot tổng chưa đảm bảo Order Service đã trả dữ liệu của kỳ cần xem.
+            assistantReply =
+                'Mình chưa tải được dữ liệu đơn hàng trong kỳ này. Bạn thử lại sau nhé.';
+            answerStatus = 'source_unavailable';
+            answerStatusReason = 'source_unavailable';
         } else if (readsShopData && !context.hasContextData) {
             // Lỗi nguồn khác với catalog/range rỗng; không gọi model để model suy diễn thành số 0 hay “không có dữ liệu”.
             const unavailableSources = contextData.unavailableSources as
-                string[] | undefined;
+                | string[]
+                | undefined;
             assistantReply = unavailableSources?.length
                 ? `Mình chưa tải được ${unavailableSources.join(', ')} lúc này nên chưa thể xác minh dữ liệu shop. Bạn thử lại sau nhé.`
                 : 'Mình chưa tải được hồ sơ hoặc dữ liệu live của shop lúc này. Bạn thử lại sau nhé.';
@@ -269,6 +318,7 @@ export class GenerateGroundedSellerAnswerService {
                           visualizationTypes: allowedVisualizations,
                           dashboard: shopSnapshot,
                           productCatalog,
+                          orderDetailsInPeriod,
                           account: accountProfile,
                           shop: preparedChat.shopProfile,
                       })

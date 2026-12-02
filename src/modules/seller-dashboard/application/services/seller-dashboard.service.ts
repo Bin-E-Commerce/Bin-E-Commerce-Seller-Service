@@ -29,10 +29,11 @@ export class SellerDashboardService {
         private readonly productClient: ProductDashboardClient,
     ) {}
 
-    // Resolve shop từ user context rồi gọi downstream song song để giảm thời gian chờ dashboard.
+    // Resolve shop từ user context; chỉ bật truy vấn đơn theo kỳ cho caller cần nguồn này.
     async getOverview(
         ownerUserId: string | undefined,
         rangeValue?: string,
+        includeOrderPeriod = false,
     ): Promise<SellerDashboardSnapshot> {
         if (!ownerUserId?.trim()) {
             throw new UnauthorizedException('Thiếu user context.');
@@ -54,7 +55,9 @@ export class SellerDashboardService {
         const range = normalizeDashboardRange(rangeValue);
         const dateRange = createDashboardDateRange(range);
         const [orders, products] = await Promise.all([
-            this.orderClient.getSnapshot(shop.id, dateRange),
+            includeOrderPeriod
+                ? this.orderClient.getSnapshot(shop.id, dateRange, true)
+                : this.orderClient.getSnapshot(shop.id, dateRange),
             this.productClient.getSnapshot(shop.id, ownerUserId),
         ]);
 
@@ -115,6 +118,7 @@ export class SellerDashboardService {
             revenueTrend: fillDashboardTrend(orders.revenueTrend, dateRange),
             orderStatusCounts: orders.orderStatusCounts,
             latestOrders: orders.latestOrders,
+            ...(orders.orderPeriod ? { orderPeriod: orders.orderPeriod } : {}),
             recentReturnOrders: orders.recentReturnOrders,
             recentReturnOrdersHasMore: orders.recentReturnOrdersHasMore,
             actionableOrders: orders.actionableOrders,

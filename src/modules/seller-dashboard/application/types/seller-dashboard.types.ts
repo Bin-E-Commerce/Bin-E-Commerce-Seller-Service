@@ -27,6 +27,11 @@ export interface SellerDashboardSnapshot {
         logoUrl: string | null;
     };
     range: SellerDashboardDateRange;
+    orderPeriod?: {
+        totalCount: number;
+        latestOrders: SellerDashboardSnapshot['latestOrders'];
+        hasMore: boolean;
+    };
     kpis: {
         grossRevenue: number;
         grossRevenuePreviousPeriod: number;
