@@ -65,7 +65,7 @@ Các chỉ số hiện có gồm:
 | Nhóm      | Chỉ số hiển thị                                                             | Ý nghĩa và giới hạn                                                                                                   |
 | --------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | Doanh thu | `grossRevenue` và kỳ trước                                                  | Tổng tiền hàng của item thuộc shop theo quy tắc Order Service; không đồng nghĩa với lợi nhuận hay tiền Seller đã nhận |
-| Đơn hàng  | Số đơn kỳ này/kỳ trước và xu hướng theo ngày                                | Số đơn được tính trong khoảng thời gian đã chọn                                                                       |
+| Đơn hàng  | Số đơn kỳ này/kỳ trước và xu hướng theo ngày                                | Số đơn đủ điều kiện ghi nhận doanh thu trong kỳ, gồm trạng thái đơn `CONFIRMED` và trạng thái giao nhận `COMPLETED`   |
 | Hàng đợi  | Chờ xác nhận, chờ giao, đang giao, đã giao, hoàn tất, đã hủy, return/refund | Số tổng hợp trạng thái hiện tại; không thay cho chi tiết và lịch sử đầy đủ từng đơn                                   |
 | Sản phẩm  | Đang hoạt động, hết hàng và tối đa 5 sản phẩm nổi bật                       | Ảnh chụp tổng hợp; danh sách sản phẩm đầy đủ nằm trong chức năng quản lý sản phẩm                                     |
 | Return    | Số yêu cầu cần theo dõi                                                     | Số lượng tổng hợp, không cho biết riêng số tiền hoặc kết quả của từng yêu cầu                                         |

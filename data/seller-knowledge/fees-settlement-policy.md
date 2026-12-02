@@ -3,9 +3,9 @@ documentId: fees-settlement-policy
 title: Phí vận chuyển, COD và cách ghi nhận doanh thu
 domain: fees-settlement
 language: vi
-version: 2026.09.30
+version: 2026.12.01
 status: published
-effectiveFrom: 2026-09-30
+effectiveFrom: 2026-12-01
 effectiveTo:
 sourceType: internal-implementation
 sourceRef: order-service/checkout-and-dashboard; shipping-service/ghn-test; seller-service/onboarding
@@ -81,8 +81,16 @@ chuyển vào tài khoản. Không kết luận “tiền đã về shop” ch�
 ## Doanh thu hiển thị trên trang tổng quan shop
 
 Doanh thu gộp là tổng tiền hàng của các sản phẩm thuộc shop trong khoảng thời gian
-được chọn. Hệ thống tính theo ngày tạo đơn, chỉ tính đơn đã được xác nhận, loại
-đơn đã hủy và loại các sản phẩm đang được xử lý trả hàng ở những bước sau:
+được chọn. Dashboard lọc theo ngày tạo đơn và chỉ ghi nhận đơn thỏa đồng thời hai
+điều kiện:
+
+- Trạng thái đơn là đã xác nhận (`CONFIRMED`).
+- Trạng thái giao nhận là đã hoàn tất (`COMPLETED`).
+
+Chờ giao (`TO_SHIP`), đang giao (`SHIPPING`), đã giao nhưng chưa hoàn tất
+(`DELIVERED`) và đơn đã hủy đều chưa đủ điều kiện được tính. Với đơn đủ điều
+kiện, hệ thống loại tiền hàng của các sản phẩm đang được xử lý trả hàng ở những
+bước sau:
 
 `AWAITING_SHIPMENT`, `IN_TRANSIT`, `SHIPMENT_FAILED`, `RECEIVED`,
 `INSPECTION_FAILED`, `REFUND_PENDING`.
@@ -100,9 +108,9 @@ Con số doanh thu này:
 - không tự trừ commission/phí nền tảng vì các khoản này hiện chưa được mô hình
   hóa trong nguồn dashboard đang dùng.
 
-Hệ thống có thể tính doanh thu của đơn đã xác nhận dù giao hàng chưa hoàn tất. Đây
-là cách thống kê doanh thu hiện tại, không phải xác nhận Seller đã nhận tiền.
-Khoảng thời gian báo cáo dựa trên ngày đặt đơn, không phải ngày chuyển tiền.
+Trạng thái `COMPLETED` là điều kiện ghi nhận doanh thu trên Dashboard. Seller
+cần dữ liệu đối soát riêng để xác minh tiền đã về tài khoản. Kỳ báo cáo dựa trên
+ngày đặt đơn.
 
 ## Tài khoản nhận tiền và đối soát
 
