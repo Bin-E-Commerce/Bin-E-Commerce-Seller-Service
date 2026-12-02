@@ -1,5 +1,11 @@
 // Dịch vụ phân loại dùng chung cho cả bốn mode; không truy vấn nguồn hay tự sinh câu trả lời.
 import { Inject, Injectable } from '@nestjs/common';
+import { normalizeSellerCommandText } from '@/modules/seller-copilot/application/modes/agent/utils/normalize-seller-command-text.util';
+import {
+    AGENT_LOW_STOCK_PRESET_PATTERN,
+    AGENT_RELATIVE_STOCK_PATTERN,
+    AGENT_STOCK_WITHOUT_QUANTITY_PATTERN,
+} from '@/modules/seller-copilot/application/question-understanding/modes/agent/planner-rule';
 import {
     SELLER_QUESTION_CAPABILITY_REGISTRY,
     type SellerQuestionCapabilityRegistryProvider,
@@ -28,10 +34,9 @@ export class SellerQuestionUnderstandingService {
         private readonly registryProvider: SellerQuestionCapabilityRegistryProvider,
     ) {}
 
-    // Chuẩn hóa đầu vào trước, bỏ qua provider nếu câu hỏi rỗng, rồi đưa registry hiện hành vào đúng một lần phân loại.
-    // Registry là danh sách capability được backend tin cậy; planner không thể tự tạo domain hoặc mở quyền ngoài danh sách.
-    // Abort giữ nguyên là hủy có chủ đích; provider lỗi và JSON sai schema được trả thành trạng thái kỹ thuật riêng.
-
+    // Chuẩn hóa input và lấy registry hiện hành trước khi phân loại để route chỉ đến capability đã đăng ký.
+    // Câu gợi ý và lệnh tồn đơn nghĩa có thể xác định trước; câu ghép hoặc phụ thuộc history vẫn qua planner.
+    // Cả hai đường đều qua validator và tôn trọng hủy request, không tự cấp quyền đọc hoặc ghi.
     async understand(
         input: SellerQuestionUnderstandingInput,
     ): Promise<SellerQuestionPlan> {
@@ -49,12 +54,53 @@ export class SellerQuestionUnderstandingService {
             );
         }
 
-        // Gọi planner để phân loại câu hỏi; planner chỉ nhận câu hỏi và lịch sử đã xác minh; không truyền shop object, ID tenant hay dữ liệu hồ sơ đã đọc từ database.
-        // Nạp registry trước lần gọi planner để domain vừa được kích hoạt có thể phân loại ngay trong request kế tiếp.
+        const interactionMode = input.interactionMode ?? 'chat';
         const registry = await this.registryProvider.getActiveRegistry();
+        input.signal?.throwIfAborted();
+
+        const agentCommand =
+            interactionMode === 'agent'
+                ? normalizeSellerCommandText(context.question).replace(
+                      /\s+/gu,
+                      ' ',
+                  )
+                : '';
+        // Nhận diện đúng cú pháp chỉ thiếu số lượng để hỏi lại mà không tạo lệnh hoặc tra SKU.
+        if (AGENT_STOCK_WITHOUT_QUANTITY_PATTERN.test(agentCommand)) {
+            return this.needsClarification(
+                'Bạn muốn đặt số lượng tồn khả dụng cho SKU này là bao nhiêu?',
+            );
+        }
+
+        // Giữ nguyên phép tính và SKU của lệnh tường minh. Giá trị gốc và đích vẫn được kiểm tra ở bước tạo preview.
+        if (
+            AGENT_LOW_STOCK_PRESET_PATTERN.test(agentCommand) ||
+            AGENT_RELATIVE_STOCK_PATTERN.test(agentCommand)
+        ) {
+            const plan = validateSellerQuestionPlan(
+                {
+                    status: 'READY',
+                    contextRelation: 'NEW_TOPIC',
+                    tasks: [
+                        {
+                            requestType: 'CHANGE_REQUEST',
+                            domain: 'seller-products-inventory',
+                            resolvedQuestion: context.question,
+                            shopDataIntent: null,
+                        },
+                    ],
+                    clarificationQuestion: null,
+                },
+                registry,
+                interactionMode,
+            );
+            if (plan) return plan;
+        }
+
+        // Planner chỉ nhận câu hỏi và lịch sử đã chuẩn hóa, không nhận dữ liệu shop hoặc định danh tenant.
         const result = await this.planner.classify({
             ...context,
-            interactionMode: input.interactionMode ?? 'chat',
+            interactionMode,
             registry,
             signal: input.signal,
         });
@@ -71,7 +117,7 @@ export class SellerQuestionUnderstandingService {
         const validated = validateSellerQuestionPlan(
             result.response,
             registry,
-            input.interactionMode ?? 'chat',
+            interactionMode,
         );
 
         // Chỉ plan đã qua validator mới được trả cho điều phối; JSON sai schema được giữ là lỗi planner, không rơi thành OUT_OF_SCOPE.

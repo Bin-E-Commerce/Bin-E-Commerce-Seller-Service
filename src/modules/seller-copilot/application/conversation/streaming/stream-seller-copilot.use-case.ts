@@ -370,7 +370,10 @@ export class StreamSellerCopilotUseCase {
                             : inventoryChanges.length !== 1)
                     ) {
                         // Chỉ một mutation tồn kho duy nhất, agent mode và domain đang bật live-data mới qua được chốt này.
-                        assistantReply = COPILOT_ACTION_NOT_SUPPORTED_MESSAGE;
+                        assistantReply =
+                            interactionMode === 'agent'
+                                ? 'AI Agent chưa hỗ trợ thao tác này. Mình có thể tạo bản xem trước để cập nhật tồn kho, giá hoặc nội dung sản phẩm.'
+                                : COPILOT_ACTION_NOT_SUPPORTED_MESSAGE;
                     } else {
                         yield {
                             type: 'status',
@@ -381,8 +384,12 @@ export class StreamSellerCopilotUseCase {
                             ownerUserId: preparedChat.ownerUserId,
                             shopId: preparedChat.shopId,
                             conversationId: preparedChat.conversationId,
+                            // Lệnh @tồn-kho đã được người bán chọn rõ; giữ nguyên số, phép cộng/trừ và SKU từ input.
+                            // Câu ghép vẫn dùng phần đã tách riêng để nội dung đọc không bị diễn giải thành lệnh ghi.
                             message:
-                                inventoryFollowUp.kind === 'resolved' &&
+                                (inventoryFollowUp.kind === 'resolved' ||
+                                    (explicitAgentCommand &&
+                                        explicitAgentAction === 'inventory')) &&
                                 !plan.tasks.some(
                                     (task) => task.requestType === 'READ_QUERY',
                                 )

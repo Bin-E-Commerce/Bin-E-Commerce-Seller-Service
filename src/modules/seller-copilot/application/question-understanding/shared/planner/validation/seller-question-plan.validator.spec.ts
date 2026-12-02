@@ -281,7 +281,7 @@ describe('validateSellerQuestionPlan', () => {
     });
 
     // Một lượt Agent được phép đọc nhiều ý rồi đề xuất đúng một thay đổi sản phẩm; không mở thêm quyền ghi domain khác.
-    it('accepts multiple reads with one product change and rejects extra writes', () => {
+    it('accepts one recognized action for downstream allowlist checks and rejects extra writes', () => {
         const task = {
             requestType: 'READ_QUERY',
             domain: 'seller-products-inventory',
@@ -329,6 +329,9 @@ describe('validateSellerQuestionPlan', () => {
         ).toBeNull();
         expect(
             validateSellerQuestionPlan(unsupportedWrite, registry, 'agent'),
-        ).toBeNull();
+        ).toMatchObject({
+            status: 'READY',
+            tasks: [{ requestType: 'CHANGE_REQUEST', domain: 'seller-orders' }],
+        });
     });
 });

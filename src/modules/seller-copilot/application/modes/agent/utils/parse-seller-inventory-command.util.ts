@@ -5,14 +5,19 @@ import { normalizeSellerCommandText } from '@/modules/seller-copilot/application
 const INVENTORY_UNIT_SUFFIX =
     /(?:\s+(?:san\s+pham|sp|don\s+vi|dv|cai|chiec|mon(?:\s+hang)?|nhe|nha|di))+[.!?]*$/iu;
 
-// Xác định đúng phép toán trước khi lấy query sản phẩm; “tăng ... lên N” là đặt target, “tăng N” là cộng thêm.
+// Chuẩn hóa phần cuối câu rồi xác định phép đặt hoặc cộng/trừ số nguyên trước khi tách tên/SKU.
+// Mức đích tuyệt đối được ưu tiên để “tăng ... lên N” không bị hiểu thành cộng thêm N.
+// Giữ vị trí trong câu gốc để bỏ đúng lượng cần đổi và giữ số thuộc SKU hoặc tên biến thể.
 export function parseSellerInventoryCommand(
     message: string,
 ): SellerInventoryCommand | null {
-    // Chuẩn hóa khoảng trắng và bỏ đơn vị/câu đệm ở cuối để các regex vẫn bắt được số lượng cuối câu.
+    // Bỏ đơn vị và dấu kết câu ở cuối trước khi bắt số. Dấu chấm/phẩy bên trong số vẫn phải qua kiểm tra số nguyên.
     const normalized = message.normalize('NFC').trim().replace(/\s+/gu, ' ');
     const normalizedCommand = normalizeSellerCommandText(normalized);
-    const commandText = normalizedCommand.replace(INVENTORY_UNIT_SUFFIX, '');
+    const commandText = normalizedCommand
+        .replace(INVENTORY_UNIT_SUFFIX, '')
+        .replace(/[.!?]+$/u, '')
+        .trimEnd();
     // Bộ chuẩn hóa giữ độ dài ký tự sau NFC nên chỉ số regex vẫn trỏ đúng đoạn trong câu gốc có dấu.
     const commandSource = normalized.slice(0, commandText.length);
     const increaseMatch = commandText.match(

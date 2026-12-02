@@ -1,3 +1,4 @@
+// Kiểm tra nội dung và giá trị của các đề xuất sản phẩm bằng catalog giả, không áp dụng thay đổi lên shop.
 import { SellerProductAgentService } from '@/modules/seller-copilot/application/modes/agent/services/seller-product-agent.service';
 import type { SellerCopilotRepositoryPort } from '@/modules/seller-copilot/application/conversation/ports/seller-copilot-repository.port';
 import type { SellerInventoryAgentClient } from '@/modules/seller-copilot/application/modes/agent/clients/seller-inventory-agent.client';
@@ -7,6 +8,7 @@ describe('SellerProductAgentService', () => {
     let client: {
         getLowStockVariants: jest.Mock;
         getActiveVariantPage: jest.Mock;
+        getProductCatalog: jest.Mock;
     };
     let salesClient: { getVariantSales: jest.Mock };
     let repository: { createActionProposal: jest.Mock };
@@ -15,6 +17,19 @@ describe('SellerProductAgentService', () => {
     // Mocks cô lập phép tính đề xuất và persistence proposal khỏi Product Service/DB thật.
     beforeEach(() => {
         client = {
+            getProductCatalog: jest.fn().mockResolvedValue({
+                items: [
+                    {
+                        productId: 'product-1',
+                        name: 'Áo thun',
+                        fullDescription: 'Mô tả cũ.',
+                        isShopLinked: true,
+                        variants: [
+                            { sku: 'BIN-DEMO-1', sellerSku: 'MERCHANT-1' },
+                        ],
+                    },
+                ],
+            }),
             getLowStockVariants: jest.fn().mockResolvedValue([
                 {
                     productId: 'product-1',
@@ -45,9 +60,9 @@ describe('SellerProductAgentService', () => {
             }),
         };
         salesClient = {
-            getVariantSales: jest.fn().mockResolvedValue(
-                new Map([['variant-1', 2]]),
-            ),
+            getVariantSales: jest
+                .fn()
+                .mockResolvedValue(new Map([['variant-1', 2]])),
         };
         repository = {
             createActionProposal: jest
@@ -118,6 +133,49 @@ describe('SellerProductAgentService', () => {
         expect(result.kind).toBe('clarification');
         expect(repository.createActionProposal).not.toHaveBeenCalled();
     });
+
+    // Nhận mã SKU trực tiếp hoặc mã seller, và chỉ bỏ dấu câu sau ngoặc đóng.
+    it.each([
+        [
+            'Đổi tên sản phẩm Áo thun thành "Áo mẫu mới".',
+            { expectedName: 'Áo thun', nextName: 'Áo mẫu mới' },
+        ],
+        [
+            'Đổi mô tả sản phẩm Áo thun thành “Mô tả mới.”.',
+            { expectedDescription: 'Mô tả cũ.', nextDescription: 'Mô tả mới.' },
+        ],
+        [
+            'Đổi tên sản phẩm SKU BIN-DEMO-1 thành "Áo mẫu mới".',
+            { expectedName: 'Áo thun', nextName: 'Áo mẫu mới' },
+        ],
+        [
+            'Đổi mô tả sản phẩm SKU:MERCHANT-1 thành “Mô tả mới.”.',
+            { expectedDescription: 'Mô tả cũ.', nextDescription: 'Mô tả mới.' },
+        ],
+    ])(
+        'should preserve quoted content in %s',
+        async (message, expectedContent) => {
+            // Arrange / Act
+            const result = await target.prepareContentChange({
+                ownerUserId: 'owner-1',
+                shopId: 'shop-1',
+                conversationId: 'conversation-1',
+                message,
+            });
+
+            // Assert
+            expect(result).toMatchObject({
+                kind: 'proposal',
+                proposal: {
+                    payload: {
+                        kind: 'UPDATE_PRODUCT_CONTENT',
+                        productId: 'product-1',
+                        ...expectedContent,
+                    },
+                },
+            });
+        },
+    );
 
     // Chỉ SKU đạt đồng thời ngưỡng tồn/số bán mới thành proposal; giá sàn thay giá tính theo % khi cần.
     it('creates a slow-moving price preview with the measured discount and minimum price', async () => {

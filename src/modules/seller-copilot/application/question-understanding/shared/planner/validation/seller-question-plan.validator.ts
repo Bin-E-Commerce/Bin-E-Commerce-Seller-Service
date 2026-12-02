@@ -119,20 +119,13 @@ export function validateSellerQuestionPlan(
         tasks.push(task);
     }
 
-    // Agent chỉ được đọc hồ sơ/live và tối đa đề xuất một thay đổi thuộc sản phẩm trong một lượt.
-    // Chặn cả route tài liệu lẫn nhiều lệnh ghi ngay tại ranh giới planner, trước khi service nào được gọi.
+    // Agent chỉ được xử lý tối đa một yêu cầu thay đổi. Giữ domain hợp lệ
+    // để luồng điều phối có thể từ chối thao tác ngoài allowlist bằng thông báo nghiệp vụ.
     if (interactionMode === 'agent') {
         const changeTasks = tasks.filter(
             (task) => task.requestType === 'CHANGE_REQUEST',
         );
-        if (
-            changeTasks.length > 1 ||
-            changeTasks.some(
-                (task) => task.domain !== 'seller-products-inventory',
-            )
-        ) {
-            return null;
-        }
+        if (changeTasks.length > 1) return null;
     }
 
     // READY phải có yêu cầu trong phạm vi; danh sách rỗng hoặc toàn ngoài phạm vi

@@ -109,6 +109,47 @@ describe('SellerInventoryAgentService', () => {
         );
     });
 
+    // Dấu chấm kết câu không phải phần thập phân; định danh SKU và giá trị đích vẫn phải giữ nguyên.
+    it('should prepare an exact stock target ending in a period', async () => {
+        // Arrange / Act
+        const result = await target.prepare({
+            ownerUserId: 'owner-1',
+            shopId: 'shop-1',
+            conversationId: 'conversation-1',
+            message: 'Đặt tồn khả dụng của SKU BG-26-RED-M thành 25.',
+        });
+
+        // Assert
+        expect(client.search).toHaveBeenCalledWith('shop-1', 'BG-26-RED-M');
+        expect(result).toMatchObject({
+            kind: 'proposal',
+            payload: {
+                variantId: 'variant-1',
+                expectedAvailable: 8,
+                nextAvailable: 25,
+            },
+        });
+    });
+
+    // Dấu chấm/phẩy nằm giữa chữ số không được biến số lượng lẻ thành số nguyên để tạo preview.
+    it.each(['25.5.', '25,5.'])(
+        'should reject a fractional target %s',
+        async (quantity) => {
+            // Arrange / Act
+            const result = await target.prepare({
+                ownerUserId: 'owner-1',
+                shopId: 'shop-1',
+                conversationId: 'conversation-1',
+                message: `Đặt tồn khả dụng của SKU BG-26-RED-M thành ${quantity}`,
+            });
+
+            // Assert
+            expect(result.kind).toBe('clarification');
+            expect(client.search).not.toHaveBeenCalled();
+            expect(repository.createActionProposal).not.toHaveBeenCalled();
+        },
+    );
+
     // Lệnh dùng đại từ phải tìm bằng SKU của insight và so khớp cả productId/variantId trước khi dựng proposal.
     it('resolves a pronoun to the exact variant supplied by the trusted session insight', async () => {
         const result = await target.prepare({

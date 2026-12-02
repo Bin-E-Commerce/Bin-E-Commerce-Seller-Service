@@ -1,3 +1,4 @@
+// Kiểm tra phân loại theo mode và bảo đảm câu gợi ý Agent chỉ tạo plan hợp lệ trong phạm vi registry.
 import { Test, TestingModule } from '@nestjs/testing';
 import {
     SELLER_QUESTION_CAPABILITY_REGISTRY,
@@ -119,6 +120,72 @@ describe('SellerQuestionUnderstandingService', () => {
         expect(result.status).toBe('NEEDS_CLARIFICATION');
         expect(mockPlanner.classify).not.toHaveBeenCalled();
     });
+
+    // Câu gợi ý của Agent đã có quy tắc lấy ngưỡng từ catalog, nên không cần planner đoán thêm thông số.
+    it.each(['', '@tồn-kho '])(
+        'should route the complete replenishment preset with prefix %j',
+        async (prefix) => {
+            // Arrange
+            const question = `${prefix}Tạo đề xuất bổ sung hàng cho các biến thể sắp hết.`;
+
+            // Act
+            const result = await target.understand({
+                question,
+                interactionMode: 'agent',
+            });
+
+            // Assert
+            expect(result).toEqual({
+                status: 'READY',
+                contextRelation: 'NEW_TOPIC',
+                tasks: [
+                    {
+                        requestType: 'CHANGE_REQUEST',
+                        domain: 'seller-products-inventory',
+                        resolvedQuestion: question,
+                    },
+                ],
+                clarificationQuestion: null,
+                failureReason: null,
+            });
+            expect(mockPlanner.classify).not.toHaveBeenCalled();
+        },
+    );
+
+    // Cùng câu ở mode chỉ đọc hoặc khi ghép với lệnh khác phải đi qua phân loại thông thường để giữ đầy đủ ý định.
+    it.each([
+        ['shop_data', 'Tạo đề xuất bổ sung hàng cho các biến thể sắp hết.'],
+        [
+            'agent',
+            'Tạo đề xuất bổ sung hàng cho các biến thể sắp hết và đổi giá hai SKU.',
+        ],
+    ] as const)(
+        'should let the planner classify %s input %s',
+        async (interactionMode, question) => {
+            // Arrange
+            mockPlanner.classify.mockResolvedValue({
+                kind: 'success',
+                response: {
+                    status: 'NEEDS_CLARIFICATION',
+                    contextRelation: 'NEW_TOPIC',
+                    tasks: [],
+                    clarificationQuestion: 'Bạn muốn xử lý yêu cầu nào trước?',
+                },
+            });
+
+            // Act
+            const result = await target.understand({
+                question,
+                interactionMode,
+            });
+
+            // Assert
+            expect(result.status).toBe('NEEDS_CLARIFICATION');
+            expect(mockPlanner.classify).toHaveBeenCalledWith(
+                expect.objectContaining({ interactionMode, question }),
+            );
+        },
+    );
 
     it('should turn an invalid model plan into a typed planner failure', async () => {
         // Arrange

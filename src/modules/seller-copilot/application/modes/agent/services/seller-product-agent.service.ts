@@ -738,23 +738,27 @@ function findUniqueProduct(
     return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
-// Tách câu sửa nội dung theo mẫu có dấu/không dấu; nếu thiếu câu trích dẫn thì không đoán phần nào là văn bản mới.
+// Tách tên hoặc mô tả mới trong ngoặc kép để giữ chính xác nội dung seller cung cấp.
+// Chấp nhận dấu kết câu bên ngoài ngoặc; vẫn yêu cầu trích dẫn rõ để không đoán phần nội dung cần ghi.
 function parseContentChange(message: string): {
     productQuery: string;
     field: 'name' | 'description';
     value: string;
 } | null {
+    // Dấu câu sau ngoặc đóng thuộc câu lệnh, còn dấu câu trước ngoặc đóng là nội dung sản phẩm.
     const match = message.match(
-        /(tên|ten|mô tả|mo ta)\s+(?:(?:của|cua)\s+)?(.+?)\s+(?:thành|thanh|là|la)\s+["“](.+?)["”]\s*$/iu,
+        /(tên|ten|mô tả|mo ta)\s+(?:(?:của|cua)\s+)?(.+?)\s+(?:thành|thanh|là|la)\s+["“](.+?)["”]\s*[.!?]*\s*$/iu,
     );
     if (!match?.[2] || !match[3]) return null;
     const field =
         normalizeSellerCommandText(match[1] ?? '') === 'mo ta'
             ? 'description'
             : 'name';
+    // SKU là nhãn định danh, không phải một phần của mã cần so khớp trong catalog.
     return {
         productQuery: (match[2] ?? '')
             .replace(/^(?:sản phẩm|san pham)\s+/iu, '')
+            .replace(/^sku(?:\s*[:#]\s*|\s+)/iu, '')
             .trim(),
         field,
         value: match[3].trim(),
