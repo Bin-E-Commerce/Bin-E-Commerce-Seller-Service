@@ -212,6 +212,12 @@ export class GenerateGroundedSellerAnswerService {
                       ]
                     : []),
             ];
+            // Gộp token khi seller yêu cầu đúng một câu để khỏi hiển thị phần dư trước khi cắt.
+            const singleSentence =
+                interactionMode === 'chat' &&
+                /(?:một|1)\s+câu(?:\s+(?:để|thôi|duy nhất)|[.!?]?$)/iu.test(
+                    request.message,
+                );
             let streamedAnswer = '';
             let answerEvidence = evidence;
             let answerSupported = false;
@@ -238,8 +244,10 @@ export class GenerateGroundedSellerAnswerService {
                     })) {
                         if (part.type === 'delta') {
                             streamedAnswer += part.text;
-                            assistantResponseStreamed = true;
-                            yield { type: 'token', text: part.text };
+                            if (!singleSentence) {
+                                assistantResponseStreamed = true;
+                                yield { type: 'token', text: part.text };
+                            }
                             continue;
                         }
                         assistantReply = part.answer;
@@ -295,6 +303,17 @@ export class GenerateGroundedSellerAnswerService {
                     // Không gọi answer lần hai nếu retrieval chỉ trả lại evidence đã có.
                     if (!addedEvidenceCount) break;
                     answerEvidence = combinedEvidence;
+                }
+
+                // Segmenter giữ dấu câu và chữ viết tắt; lịch sử lưu cùng câu đã hiện.
+                if (singleSentence) {
+                    const sentences = new Intl.Segmenter('vi', {
+                        granularity: 'sentence',
+                    }).segment(assistantReply.trim());
+                    assistantReply =
+                        sentences[Symbol.iterator]()
+                            .next()
+                            .value?.segment.trim() ?? assistantReply;
                 }
 
                 answerStatus =

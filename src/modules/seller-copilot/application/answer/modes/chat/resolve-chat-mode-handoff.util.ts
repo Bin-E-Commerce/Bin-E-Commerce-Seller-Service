@@ -1,4 +1,5 @@
 // Chuyển yêu cầu nghiệp vụ khỏi Chat bằng plan đã xác thực; hàm này không đọc nguồn hay thực hiện thao tác.
+import type { SellerCopilotHistoryMessage } from '@/modules/seller-copilot/application/conversation/types/seller-copilot.types';
 import type { SellerKnowledgeDomainKind } from '@/modules/seller-copilot/application/question-understanding/shared/registry/seller-question-capability-registry.types';
 import type { SellerQuestionTask } from '@/modules/seller-copilot/application/question-understanding/shared/types/seller-question-plan.types';
 
@@ -11,7 +12,42 @@ const CAPABILITY_REPLY =
 export function resolveChatModeHandoff(
     tasks: SellerQuestionTask[],
     domainKinds: Map<string, SellerKnowledgeDomainKind>,
+    question = '',
+    history: SellerCopilotHistoryMessage[] = [],
 ): string | null {
+    // Câu hỏi ngắn về nguồn hoặc cách chuyển chế độ tiếp nối hướng dẫn vừa hiện trong cùng phiên.
+    const previous = history.at(-1);
+    const lastReply = previous?.role === 'assistant' ? previous.content : '';
+    if (
+        /xem nguồn|nguồn tài liệu/iu.test(question) &&
+        /chế độ Tài liệu/u.test(lastReply)
+    ) {
+        return 'Chọn Tài liệu cạnh ô nhập rồi gửi lại câu hỏi. Khi tìm được căn cứ, BinGPT hiện nguồn dưới câu trả lời để bạn mở đoạn trích.';
+    }
+    if (
+        /chọn chế độ nào|dùng chế độ nào/iu.test(question) &&
+        /Dữ liệu shop/u.test(lastReply)
+    ) {
+        return 'Chọn Dữ liệu shop ở nút chế độ cạnh ô nhập rồi gửi lại câu hỏi về số liệu của shop.';
+    }
+    // Tiền bán được của chính shop cần dữ liệu riêng nếu planner nhận nhầm là hội thoại.
+    if (
+        tasks.every((task) => task.requestType === 'SMALL_TALK') &&
+        /(?:shop (?:mình|tôi)|cửa hàng (?:mình|tôi)).*(?:bán được bao nhiêu tiền|doanh thu)/iu.test(
+            question,
+        )
+    ) {
+        return 'Bạn chọn Dữ liệu shop ở nút chế độ cạnh ô nhập rồi gửi lại câu hỏi để xem doanh thu của shop.';
+    }
+    // Hướng dẫn thao tác Agent là thông tin giao diện; không đẩy sang tra chính sách hay tạo proposal.
+    if (
+        /quy trình xác nhận|(?:khi nào|sau khi).*(?:kiểm tra|xem|đọc) lại giá/iu.test(
+            question,
+        )
+    ) {
+        return 'Trong AI Agent, bạn kiểm tra đề xuất rồi bấm Xác nhận nếu muốn áp dụng, hoặc Hủy đề xuất. Sau khi thẻ báo Đã áp dụng, bạn có thể hỏi lại giá của cùng SKU hoặc mở trang Sản phẩm để kiểm tra.';
+    }
+
     // Câu hỏi về khả năng của sản phẩm không cần shop data; trả thông tin mode tĩnh, không gọi LLM để tự đoán capability.
     if (
         tasks.length > 0 &&
@@ -22,6 +58,13 @@ export function resolveChatModeHandoff(
         ) &&
         tasks.some((task) => task.requestType === 'CAPABILITY_QUERY')
     ) {
+        const topic = tasks.map((task) => task.resolvedQuestion).join(' ');
+        if (/sửa tồn|chỉnh tồn|xem trước|đổi giá/iu.test(topic)) {
+            return 'Chọn AI Agent để xem trước thay đổi. BinGPT chỉ áp dụng sau khi bạn xác nhận đề xuất.';
+        }
+        if (/đơn.*chờ xử lý|đơn.*cần xử lý/iu.test(topic)) {
+            return 'Chọn Dữ liệu shop ở nút chế độ cạnh ô nhập để xem các đơn đang chờ xử lý.';
+        }
         return CAPABILITY_REPLY;
     }
 
@@ -62,7 +105,33 @@ export function resolveChatModeHandoff(
 export function resolveKnowledgeModeHandoff(
     tasks: SellerQuestionTask[],
     domainKinds: Map<string, SellerKnowledgeDomainKind>,
+    question = '',
+    history: SellerCopilotHistoryMessage[] = [],
 ): string | null {
+    // Câu hỏi ngắn về nguồn hoặc cách chuyển chế độ tiếp nối hướng dẫn vừa hiện trong cùng phiên.
+    const previous = history.at(-1);
+    const lastReply = previous?.role === 'assistant' ? previous.content : '';
+    if (
+        /xem nguồn|nguồn tài liệu/iu.test(question) &&
+        /chế độ Tài liệu/u.test(lastReply)
+    ) {
+        return 'Chọn Tài liệu cạnh ô nhập rồi gửi lại câu hỏi. Khi tìm được căn cứ, BinGPT hiện nguồn dưới câu trả lời để bạn mở đoạn trích.';
+    }
+    if (
+        /chọn chế độ nào|dùng chế độ nào/iu.test(question) &&
+        /Dữ liệu shop/u.test(lastReply)
+    ) {
+        return 'Chọn Dữ liệu shop ở nút chế độ cạnh ô nhập rồi gửi lại câu hỏi về số liệu của shop.';
+    }
+    // Tiền bán được của chính shop cần dữ liệu riêng nếu planner nhận nhầm là hội thoại.
+    if (
+        tasks.every((task) => task.requestType === 'SMALL_TALK') &&
+        /(?:shop (?:mình|tôi)|cửa hàng (?:mình|tôi)).*(?:bán được bao nhiêu tiền|doanh thu)/iu.test(
+            question,
+        )
+    ) {
+        return 'Bạn chọn Dữ liệu shop ở nút chế độ cạnh ô nhập rồi gửi lại câu hỏi để xem doanh thu của shop.';
+    }
     const requiresShopData = tasks.some(
         (task) =>
             task.requestType === 'READ_QUERY' &&

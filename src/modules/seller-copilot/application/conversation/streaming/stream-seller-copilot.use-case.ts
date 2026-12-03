@@ -224,16 +224,7 @@ export class StreamSellerCopilotUseCase {
 
         // Các tác vụ thay đổi phải qua agent mode riêng; mode đọc và trò chuyện không được biến lời nói thành lệnh.
         let chatModeHandoff: string | null = null;
-        if (
-            interactionMode === 'chat' &&
-            plan.status === 'READY' &&
-            plan.tasks.some(
-                (task) =>
-                    task.requestType === 'READ_QUERY' ||
-                    task.requestType === 'CHANGE_REQUEST' ||
-                    task.requestType === 'CAPABILITY_QUERY',
-            )
-        ) {
+        if (interactionMode === 'chat' && plan.status === 'READY') {
             // Chỉ nạp registry khi có yêu cầu đọc để xác định mode nguồn; hỏi capability dùng câu trả lời tĩnh, không cần nguồn.
             const hasReadQuery = plan.tasks.some(
                 (task) => task.requestType === 'READ_QUERY',
@@ -244,7 +235,12 @@ export class StreamSellerCopilotUseCase {
             const domainKinds = new Map(
                 registry.domains.map((domain) => [domain.code, domain.kind]),
             );
-            chatModeHandoff = resolveChatModeHandoff(plan.tasks, domainKinds);
+            chatModeHandoff = resolveChatModeHandoff(
+                plan.tasks,
+                domainKinds,
+                request.message,
+                history,
+            );
         }
 
         // Handoff được quyết định trước pipeline đọc/ghi; nếu không cần đổi mode, Chat tiếp tục xử lý hội thoại phổ thông.
@@ -280,7 +276,14 @@ export class StreamSellerCopilotUseCase {
         >['actionProposals'];
         const actionProposalEvents: SellerCopilotEvent[] = [];
         const createdActionProposalIds: string[] = [];
-        if (plan.status === 'READY' && !chatModeHandoff) {
+        // Mode chỉ đọc hướng dẫn chuyển Agent trước khi gọi pipeline có thể tạo đề xuất.
+        if (
+            interactionMode === 'shop_data' &&
+            plan.tasks.some((task) => task.requestType === 'CHANGE_REQUEST')
+        ) {
+            assistantReply =
+                'Bạn chuyển sang AI Agent để xem trước thay đổi và xác nhận nếu muốn áp dụng.';
+        } else if (plan.status === 'READY' && !chatModeHandoff) {
             // Chỉ plan READY đã xác thực CHANGE_REQUEST mới mở nhánh preview; @command chỉ chọn loại preview, không cấp quyền ghi.
             // @xả-hàng là lựa chọn tác vụ tường minh; vẫn chỉ tạo preview và service sẽ từ chối nếu thiếu tiêu chí.
             const hasMutationRequest =
