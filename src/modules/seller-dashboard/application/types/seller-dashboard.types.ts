@@ -16,6 +16,16 @@ export interface SellerDashboardDateRange {
     previousTo: string;
 }
 
+// Phần trả lời tra đúng mã lấy từ danh sách đơn đã xác thực của seller.
+export interface SellerOrderLookup {
+    orderNumber: string;
+    status: string;
+    fulfillmentStatus?: string;
+    paymentStatus?: string;
+    shopItemTotal: string;
+    shippingFee: string;
+}
+
 export interface SellerDashboardSnapshot {
     generatedAt: string;
     timezone: 'Asia/Ho_Chi_Minh';

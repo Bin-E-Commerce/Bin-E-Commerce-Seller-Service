@@ -76,5 +76,8 @@ function redactPersonalIdentifiers(content: string): string {
     // Thay email và số điện thoại bằng nhãn; không thay đổi ngữ nghĩa câu hỏi để planner vẫn hiểu ý.
     return content
         .replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/gu, '[email đã ẩn]')
-        .replace(/(?:\+?84|0)(?:[\s.-]?\d){8,10}/gu, '[số điện thoại đã ẩn]');
+        .replace(
+            /(?<![\p{L}\p{N}_-])(?:\+?84|0)(?:[\s.-]?\d){8,10}(?![\p{L}\p{N}_-])/gu,
+            '[số điện thoại đã ẩn]',
+        );
 }

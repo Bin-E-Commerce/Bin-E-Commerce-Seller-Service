@@ -1,4 +1,5 @@
 // Dịch vụ phân loại dùng chung cho cả bốn mode; không truy vấn nguồn hay tự sinh câu trả lời.
+import { resolveOrderReference } from '@/modules/seller-copilot/application/answer/modes/shop-data/follow-ups/resolve-order-reference.util';
 import { Inject, Injectable } from '@nestjs/common';
 import { normalizeSellerCommandText } from '@/modules/seller-copilot/application/modes/agent/utils/normalize-seller-command-text.util';
 import {
@@ -57,6 +58,68 @@ export class SellerQuestionUnderstandingService {
         const interactionMode = input.interactionMode ?? 'chat';
         const registry = await this.registryProvider.getActiveRegistry();
         input.signal?.throwIfAborted();
+
+        // Mã đơn tường minh được giải đúng trước khi gọi model; các mode khác vẫn không được tra dữ liệu.
+        const readsShop =
+            interactionMode === 'shop_data' || interactionMode === 'agent';
+        const orderTask = readsShop
+            ? resolveOrderReference(context.question, context.history)
+            : undefined;
+        const normalized = normalizeSellerCommandText(context.question);
+        // SKU + câu hỏi tồn hiện tại là phép đọc theo biến thể, kể cả ở Agent.
+        const inventoryRead =
+            readsShop &&
+            /^(?:cho minh (?:xem|biet) |xem )?(?:ton kha dung|ton kho) (?:cua )?sku\s+[a-z0-9_-]+\s+(?:hien )?(?:la )?(?:bao nhieu|con may)[.!?]*$/u.test(
+                normalized,
+            );
+        // Câu hỏi khoản được cộng vào KPI kế thừa nguồn Dashboard của lượt trước.
+        const lastUserQuestion =
+            [...context.history].reverse().find((item) => item.role === 'user')
+                ?.content ?? '';
+        const revenueRule =
+            interactionMode === 'shop_data' &&
+            /doanh thu|dashboard/iu.test(lastUserQuestion) &&
+            /\bdon\b.*\bhuy\b.*\bphi giao\b.*\b(?:cong|tinh)\b/u.test(
+                normalized,
+            );
+        const cancelledCount =
+            readsShop &&
+            /^(?:con )?don (?:da |bi )?huy (?:thi )?(?:co )?bao nhieu[.!?]*$/u.test(
+                normalized,
+            );
+        if (
+            orderTask ||
+            inventoryRead ||
+            revenueRule ||
+            cancelledCount
+        ) {
+            const direct = validateSellerQuestionPlan(
+                {
+                    status: 'READY',
+                    contextRelation: 'NEW_TOPIC',
+                    tasks: [
+                        orderTask ?? {
+                            requestType: 'READ_QUERY',
+                            domain: revenueRule
+                                ? 'seller-revenue'
+                                : cancelledCount
+                                  ? 'seller-orders'
+                                  : 'seller-products-inventory',
+                            resolvedQuestion: context.question,
+                            shopDataIntent: revenueRule
+                                ? 'revenue_recognition'
+                                : cancelledCount
+                                  ? 'order_status_count'
+                                  : 'product_detail',
+                        },
+                    ],
+                    clarificationQuestion: null,
+                },
+                registry,
+                interactionMode,
+            );
+            if (direct) return direct;
+        }
 
         const agentCommand =
             interactionMode === 'agent'

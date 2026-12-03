@@ -1,4 +1,5 @@
 // Giới hạn payload dashboard gửi tới answer model theo đúng domain task; không tự lấy thêm KPI không được hỏi.
+import { formatSellerDashboardDateRange } from '@/modules/seller-dashboard/application/utils/dashboard-date-range.util';
 import type { SellerDashboardService } from '@/modules/seller-dashboard/application/services/seller-dashboard.service';
 import type {
     SellerCopilotOrderPresentation,
@@ -168,6 +169,15 @@ export function buildShopDataAnswerContext(
     return {
         generatedAt: snapshot.generatedAt,
         timezone: snapshot.timezone,
+        // Model dùng nhãn ngày nghiệp vụ có sẵn để prose không cắt nhầm ngày từ timestamp UTC.
+        rangeLabel: formatSellerDashboardDateRange(snapshot.range),
+        previousRangeLabel:
+            snapshot.range.previousFrom && snapshot.range.previousTo
+                ? formatSellerDashboardDateRange({
+                      from: snapshot.range.previousFrom,
+                      to: snapshot.range.previousTo,
+                  })
+                : undefined,
         range: snapshot.range,
         kpis,
         ...orderContext,

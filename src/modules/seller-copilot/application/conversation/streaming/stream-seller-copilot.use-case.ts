@@ -7,6 +7,7 @@ import {
     type SellerCopilotRepositoryPort,
 } from '@/modules/seller-copilot/application/conversation/ports/seller-copilot-repository.port';
 import { buildSellerCopilotQuestionHistory } from '@/modules/seller-copilot/application/conversation/history/build-seller-copilot-question-history.util';
+import { orderCodes } from '@/modules/seller-copilot/application/answer/modes/shop-data/follow-ups/resolve-order-reference.util';
 import { SellerQuestionUnderstandingService } from '@/modules/seller-copilot/application/question-understanding/shared/planner/seller-question-understanding.service';
 import type {
     SellerCopilotEvent,
@@ -170,6 +171,7 @@ export class StreamSellerCopilotUseCase {
                       plan: generatedPlan,
                       recentMessages,
                       modeSessionId: preparedChat.modeSessionId,
+                      question: request.message,
                       interactionMode,
                   })
                 : generatedPlan;
@@ -769,6 +771,77 @@ export class StreamSellerCopilotUseCase {
         }
         if (routing.unresolvedTasks.length || routing.wrongSourceTasks.length) {
             return defaultResult(COPILOT_TEMPORARILY_UNAVAILABLE_MESSAGE, true);
+        }
+
+        // Tra đúng mã qua Order Service trước khi nạp tổng quan; chỉ kích hoạt cho một yêu cầu đọc chi tiết.
+        const orderTask =
+            routing.liveTasks.length === 1 && input.answerTasks.length === 1
+                ? routing.liveTasks[0]
+                : undefined;
+        const codes =
+            orderTask?.shopDataIntent === 'order_detail'
+                ? orderCodes(orderTask.resolvedQuestion)
+                : [];
+        const [code] = codes;
+        if (code && codes.length === 1) {
+            try {
+                const order = await this.contextLoader.readOrder(
+                    input.preparedChat,
+                    code,
+                );
+                input.signal?.throwIfAborted();
+                if (!order)
+                    return defaultResult(
+                        'Mình không tìm thấy đơn ' +
+                            code +
+                            ' trong shop hiện tại.',
+                        false,
+                    );
+                const sources: GeneratedSellerCopilotAnswer['dataSources'] = [
+                    { kind: 'live_data', label: 'Đơn hàng của shop' },
+                ];
+                const money = new Intl.NumberFormat('vi-VN', {
+                    style: 'currency',
+                    currency: 'VND',
+                });
+                const subtotal = Number(order.shopItemTotal);
+                const shipping = Number(order.shippingFee);
+                const amounts =
+                    Number.isFinite(subtotal) && Number.isFinite(shipping)
+                        ? '\n- Tiền hàng của shop: ' +
+                          money.format(subtotal) +
+                          '\n- Phí giao hàng: ' +
+                          money.format(shipping) +
+                          '\n- Tổng tiền hàng và phí giao: ' +
+                          money.format(subtotal + shipping)
+                        : '';
+                yield { type: 'data_sources', items: sources };
+                return {
+                    ...defaultResult(
+                        'Đơn **' +
+                            order.orderNumber +
+                            '**\n- Giao nhận: ' +
+                            (order.fulfillmentStatus ?? 'chưa có dữ liệu') +
+                            '\n- Thanh toán: ' +
+                            (order.paymentStatus ?? 'chưa có dữ liệu') +
+                            amounts,
+                        false,
+                    ),
+                    dataSources: sources,
+                };
+            } catch {
+                input.signal?.throwIfAborted();
+                return {
+                    ...defaultResult(
+                        'Mình chưa tải được đơn ' +
+                            code +
+                            '. Bạn kiểm tra quyền xem đơn hoặc thử lại sau nhé.',
+                        false,
+                    ),
+                    answerStatus: 'source_unavailable',
+                    answerStatusReason: 'source_unavailable',
+                };
+            }
         }
 
         // Context loader chỉ nhận task đã route, và tự giới hạn mọi truy vấn theo tenant đã xác thực ở preparedChat.

@@ -10,6 +10,7 @@ import type { PreparedSellerCopilotChat } from '@/modules/seller-copilot/applica
 import type { SellerQuestionTask } from '@/modules/seller-copilot/application/question-understanding/shared/types/seller-question-plan.types';
 import { SellerKnowledgeRetrievalService } from '@/modules/seller-knowledge/application/services/seller-knowledge-retrieval.service';
 import type { SellerKnowledgeSearchHit } from '@/modules/seller-knowledge/application/ports/seller-knowledge-retrieval.port';
+import { OrderDashboardClient } from '@/modules/seller-dashboard/application/clients/order-dashboard.client';
 import { SellerDashboardService } from '@/modules/seller-dashboard/application/services/seller-dashboard.service';
 import { AuthUserClient } from '@/modules/shop-profile/application/clients/auth-user.client';
 import { SellerInventoryAgentService } from '@/modules/seller-copilot/application/modes/agent/services/seller-inventory-agent.service';
@@ -42,7 +43,24 @@ export class LoadSellerCopilotContextService {
         private readonly dashboard: SellerDashboardService,
         private readonly authUser: AuthUserClient,
         private readonly inventoryAgent: SellerInventoryAgentService,
+        private readonly orderLookup: OrderDashboardClient,
     ) {}
+
+    // Tra mã qua API seller đã phân quyền thay vì dựa vào mẫu đơn mới nhất của dashboard.
+    // Không có kết quả là khác với lỗi truy cập hoặc mạng; không thay một mã bằng mã gần giống.
+    async readOrder(
+        preparedChat: PreparedSellerCopilotChat,
+        orderNumber: string,
+    ) {
+        return this.orderLookup.getOrderByNumber(
+            {
+                userId: preparedChat.ownerUserId,
+                email: preparedChat.ownerEmail,
+                permissions: preparedChat.ownerPermissions,
+            },
+            orderNumber,
+        );
+    }
 
     // Tải song song các nguồn Shop Data, retrieval tài liệu theo task, rồi trả payload backend đã giới hạn cho answer.
     // Range không hợp lệ được giữ thành cờ clarification để caller dừng trước khi gọi model bằng kỳ mặc định.
@@ -198,7 +216,13 @@ export class LoadSellerCopilotContextService {
                 }
                 // Chỉ giới hạn theo một SKU khi có đúng một task chi tiết; yêu cầu danh sách/ghép nhiều SKU giữ tập dữ liệu riêng.
                 const skuTokens = Array.from(
-                    originalQuestion.matchAll(
+                    (
+                        originalQuestion +
+                        ' ' +
+                        answerTasks
+                            .map((task) => task.resolvedQuestion)
+                            .join(' ')
+                    ).matchAll(
                         /\bSKU(?:\s*[:#]\s*|\s+)["“`]?(?<code>[A-Za-z0-9]+(?:[._/-]?[A-Za-z0-9]+)*)(?![\p{L}\p{N}_/-])/giu,
                     ),
                     (match) => match.groups?.code ?? '',
@@ -209,19 +233,23 @@ export class LoadSellerCopilotContextService {
                 const explicitSku =
                     answerTasks.length === 1 &&
                     answerTasks[0]?.shopDataIntent === 'product_detail' &&
-                    skuTokens.length === 1
+                    new Set(skuTokens.map((token) => token.toLowerCase()))
+                        .size === 1
                         ? skuTokens[0]?.toLowerCase()
                         : undefined;
                 if (explicitSku) {
-                    const matchingProducts = productCatalog.items.filter(
-                        ({ variants }) =>
-                            variants.some(
+                    // Card và model chỉ thấy biến thể khớp mã, không lẫn giá/tồn của size khác.
+                    const matchingProducts = productCatalog.items
+                        .map((product) => ({
+                            ...product,
+                            variants: product.variants.filter(
                                 (variant) =>
                                     variant.sku.toLowerCase() === explicitSku ||
                                     variant.sellerSku?.toLowerCase() ===
                                         explicitSku,
                             ),
-                    );
+                        }))
+                        .filter((product) => product.variants.length);
                     if (!matchingProducts.length) {
                         contextData.productSkuNotFound = true;
                     }
@@ -260,8 +288,7 @@ export class LoadSellerCopilotContextService {
                 // Không dựng danh sách giả nếu Product Service lỗi; ghi rõ nguồn thiếu để answer không khẳng định catalog đầy đủ.
                 contextData.unavailableSources = [
                     ...((contextData.unavailableSources as
-                        | string[]
-                        | undefined) ?? []),
+                        string[] | undefined) ?? []),
                     'Danh sách sản phẩm và phân loại',
                 ];
                 this.logUnavailableSource(
@@ -279,8 +306,7 @@ export class LoadSellerCopilotContextService {
             } else {
                 contextData.unavailableSources = [
                     ...((contextData.unavailableSources as
-                        | string[]
-                        | undefined) ?? []),
+                        string[] | undefined) ?? []),
                     'Hồ sơ tài khoản/shop',
                 ];
                 this.logUnavailableSource(
@@ -396,8 +422,8 @@ export class LoadSellerCopilotContextService {
         const evidence = selectSellerCopilotEvidence(evidenceGroups);
         const hasContextData = Boolean(
             contextData.liveData ||
-                contextData.profile ||
-                contextData.productCatalog,
+            contextData.profile ||
+            contextData.productCatalog,
         );
         const hasContextPayload = Object.keys(contextData).length > 0;
         const hasUnansweredKnowledge =

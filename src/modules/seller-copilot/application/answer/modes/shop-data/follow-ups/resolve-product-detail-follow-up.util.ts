@@ -10,6 +10,7 @@ function getRecentProductInsight(
     recentMessages: SellerCopilotMessageRecord[],
     modeSessionId: string,
     interactionMode: 'shop_data' | 'agent',
+    selectsLeader: boolean,
 ): { productId: string; name: string } | null {
     const latestMessage = [...recentMessages]
         .reverse()
@@ -27,7 +28,8 @@ function getRecentProductInsight(
     const performanceInsights = insights.filter(
         (insight) => insight.type === 'PRODUCT_PERFORMANCE',
     );
-    if (performanceInsights.length === 1) {
+    // Card xếp hạng đã sắp theo doanh số; chỉ chọn đầu danh sách khi seller nêu rõ thứ hạng.
+    if (performanceInsights.length === 1 || selectsLeader) {
         const product = performanceInsights[0];
         if (product?.productId.trim() && product.name.trim()) {
             return { productId: product.productId, name: product.name };
@@ -53,6 +55,7 @@ export function resolveProductDetailFollowUp(input: {
     plan: SellerQuestionPlan;
     recentMessages: SellerCopilotMessageRecord[];
     modeSessionId: string;
+    question?: string;
     interactionMode: 'shop_data' | 'agent';
 }): SellerQuestionPlan {
     const previousTask = input.plan.tasks[0];
@@ -75,6 +78,9 @@ export function resolveProductDetailFollowUp(input: {
         input.recentMessages,
         input.modeSessionId,
         input.interactionMode,
+        /(?:sản phẩm|mặt hàng) (?:đứng đầu|bán chạy nhất)/iu.test(
+            input.question ?? '',
+        ),
     );
     if (!product) return input.plan;
 

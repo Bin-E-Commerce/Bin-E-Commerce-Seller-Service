@@ -22,8 +22,11 @@ import type { PreparedSellerCopilotChat } from '@/modules/seller-copilot/applica
 import type { LoadedSellerCopilotContext } from '@/modules/seller-copilot/application/conversation/streaming/types/loaded-seller-copilot-context.types';
 import type { SellerCopilotShopDataPresentation } from '@/modules/seller-copilot/application/answer/modes/shop-data/types/seller-copilot-shop-data-presentation.types';
 import type { GeneratedSellerCopilotAnswer } from '@/modules/seller-copilot/application/conversation/streaming/types/generated-seller-copilot-answer.types';
+import type { SellerCopilotProductCatalogSnapshot } from '@/modules/seller-copilot/application/answer/shared/types/seller-copilot-insight.types';
 import { buildSellerCopilotInsights } from '@/modules/seller-copilot/application/answer/modes/shop-data/insights/build-seller-copilot-insights.util';
-import { buildShopDataMetricReply } from '@/modules/seller-copilot/application/answer/modes/shop-data/presentation/build-shop-data-metric-reply.util';
+import {
+    buildShopDataMetricReply,
+} from '@/modules/seller-copilot/application/answer/modes/shop-data/presentation/build-shop-data-metric-reply.util';
 import {
     mapSellerCopilotCitations,
     selectSellerCopilotEvidence,
@@ -53,6 +56,34 @@ const VISUALIZATION_DOMAIN: Record<SellerCopilotVisualizationType, string> = {
     cancelled_orders: 'seller-orders',
     delivered_orders: 'seller-orders',
 };
+
+// Mô tả tồn của đúng sản phẩm đã được scope; tồn giữ chỗ là trường riêng và không nằm trong tồn khả dụng.
+function buildProductAvailabilityReply(
+    product: SellerCopilotProductCatalogSnapshot['items'][number],
+): string {
+    const available = product.availableTotal;
+    const heading =
+        available > 0
+            ? product.name + ' còn ' + available + ' đơn vị khả dụng.'
+            : product.name + ' hết tồn khả dụng.';
+    const variants = product.variants.map(
+        (variant) =>
+            '- ' +
+            variant.name +
+            ': ' +
+            variant.available +
+            ' khả dụng, ' +
+            variant.reserved +
+            ' đang giữ chỗ.',
+    );
+    return [
+        heading,
+        ...variants,
+        ...(product.hasMoreVariants
+            ? ['Danh sách trên chỉ hiển thị một phần biến thể.']
+            : []),
+    ].join('\n');
+}
 
 // Gói toàn bộ input cần cho answer để service không phải đọc state nội bộ của use case.
 interface GenerateGroundedSellerAnswerInput {
@@ -127,6 +158,7 @@ export class GenerateGroundedSellerAnswerService {
                 ? buildShopDataMetricReply(
                       answerTasks[0]?.shopDataIntent,
                       shopSnapshot,
+                      answerTasks[0]?.resolvedQuestion,
                   )
                 : undefined;
         const asksForPeriodTotal = answerTasks.some(
@@ -135,6 +167,25 @@ export class GenerateGroundedSellerAnswerService {
         const orderDetailsInPeriod = answerTasks.some(
             (task) => task.shopDataIntent === 'recent_orders',
         );
+
+        const financeQuestion = request.message;
+        const walletComparison =
+            readsShopData &&
+            /doanh thu.*số dư ví|số dư ví.*doanh thu/iu.test(financeQuestion)
+                ? 'Doanh thu Dashboard cộng tiền hàng đủ điều kiện trong kỳ bạn chọn. Số dư khả dụng là số tiền có thể sử dụng tại thời điểm xem Ví. Hai số có thể khác nhau. Bạn mở mục Ví để xem số dư hiện tại.'
+                : undefined;
+
+        // Chỉ đọc tổng tồn ở câu hỏi còn hàng khi insight đã xác định đúng một sản phẩm.
+        const stockProduct =
+            readsShopData &&
+            answerTasks.length === 1 &&
+            answerTasks[0]?.shopDataIntent === 'product_detail' &&
+            answerTasks[0].productId &&
+            /(?:còn hàng|tồn khả dụng|tồn kho)/iu.test(request.message) &&
+            !/\bsku\b|giá|mô tả|size|cỡ/iu.test(request.message) &&
+            productCatalog?.items.length === 1
+                ? productCatalog.items[0]
+                : undefined;
 
         // Không gọi model khi không có nguồn shop cần thiết hoặc knowledge-only không có tài liệu làm căn cứ.
         if (contextData.rangeClarification) {
@@ -146,6 +197,21 @@ export class GenerateGroundedSellerAnswerService {
                 : 'Mình không tìm thấy SKU này trong danh mục của shop. Bạn kiểm tra lại mã rồi gửi lại giúp mình nhé.';
             answerStatus = 'unsupported';
             answerStatusReason = 'insufficient_evidence';
+        } else if (stockProduct) {
+            assistantReply = buildProductAvailabilityReply(stockProduct);
+            dataSources = [
+                { kind: 'live_data', label: 'Dữ liệu live của shop' },
+            ];
+            insights = buildSellerCopilotInsights({
+                visualizationTypes: ['product_catalog'],
+                dashboard: shopSnapshot,
+                productCatalog,
+                shop: preparedChat.shopProfile,
+            });
+            yield { type: 'data_sources', items: dataSources };
+            if (insights.length) yield { type: 'insight', items: insights };
+        } else if (walletComparison) {
+            assistantReply = walletComparison;
         } else if (metricReply) {
             // Nội dung, nguồn và card cùng lấy từ snapshot; đơn gần đây chỉ lấy trang đã lọc theo kỳ.
             assistantReply = metricReply;
@@ -157,6 +223,7 @@ export class GenerateGroundedSellerAnswerService {
                     shopDataPresentation?.visualizationTypes ?? [],
                 dashboard: shopSnapshot,
                 orderDetailsInPeriod,
+                productCatalog,
                 shop: preparedChat.shopProfile,
             });
             yield { type: 'data_sources', items: dataSources };
@@ -175,8 +242,7 @@ export class GenerateGroundedSellerAnswerService {
         } else if (readsShopData && !context.hasContextData) {
             // Lỗi nguồn khác với catalog/range rỗng; không gọi model để model suy diễn thành số 0 hay “không có dữ liệu”.
             const unavailableSources = contextData.unavailableSources as
-                | string[]
-                | undefined;
+                string[] | undefined;
             assistantReply = unavailableSources?.length
                 ? `Mình chưa tải được ${unavailableSources.join(', ')} lúc này nên chưa thể xác minh dữ liệu shop. Bạn thử lại sau nhé.`
                 : 'Mình chưa tải được hồ sơ hoặc dữ liệu live của shop lúc này. Bạn thử lại sau nhé.';
@@ -216,7 +282,7 @@ export class GenerateGroundedSellerAnswerService {
             const singleSentence =
                 interactionMode === 'chat' &&
                 /(?:một|1)\s+câu(?:\s+(?:để|thôi|duy nhất)|[.!?]?$)/iu.test(
-                    request.message,
+                    financeQuestion,
                 );
             let streamedAnswer = '';
             let answerEvidence = evidence;

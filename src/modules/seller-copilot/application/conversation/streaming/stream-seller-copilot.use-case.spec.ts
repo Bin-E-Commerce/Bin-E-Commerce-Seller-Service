@@ -162,6 +162,7 @@ describe('StreamSellerCopilotUseCase', () => {
                 mockDashboard as unknown as SellerDashboardService,
                 mockAuthUser as unknown as AuthUserClient,
                 mockInventoryAgent as unknown as SellerInventoryAgentService,
+                { getOrderByNumber: jest.fn() } as never,
             ),
             new GenerateGroundedSellerAnswerService(
                 mockAnswer as unknown as SellerCopilotAnswerPort,
@@ -1615,7 +1616,7 @@ describe('StreamSellerCopilotUseCase', () => {
             generatedAt: '2026-10-05T00:00:00.000Z',
             timezone: 'Asia/Ho_Chi_Minh',
             range: { from: '2026-10-01', to: '2026-10-02' },
-            kpis: { pendingReturns: 0 },
+            kpis: { pendingReturns: 0, grossRevenue: 300000 },
             orderStatusCounts: [],
             latestOrders: [],
             recentReturnOrders: [],
@@ -1669,21 +1670,14 @@ describe('StreamSellerCopilotUseCase', () => {
             }),
         );
         expect(mockKnowledgeRetrieval.retrieve).not.toHaveBeenCalled();
-        expect(mockAnswer.stream).toHaveBeenCalledWith(
-            expect.objectContaining({
-                contextData: expect.stringContaining('liveData'),
-                history: [],
-            }),
-        );
-        // Revenue-only input không được để model thấy catalog, kể cả khi dashboard snapshot có topProducts.
-        const answerInput = mockAnswer.stream.mock.calls[0]?.[0];
-        expect(answerInput?.contextData).not.toContain('topProducts');
+        // Doanh thu một kỳ dùng trực tiếp snapshot và không cần model diễn giải số/ngày.
+        expect(mockAnswer.stream).not.toHaveBeenCalled();
         expect(events.find((event) => event.type === 'data_sources')).toEqual({
             type: 'data_sources',
             items: [{ kind: 'live_data', label: 'Dữ liệu live của shop' }],
         });
         expect(events.filter((event) => event.type === 'token')).toEqual([
-            { type: 'token', text: 'Doanh thu là 10.' },
+            { type: 'token', text: expect.stringContaining('300.000') },
         ]);
         expect(events.find((event) => event.type === 'insight')).toEqual({
             type: 'insight',
@@ -2574,17 +2568,16 @@ describe('StreamSellerCopilotUseCase', () => {
             events.find((event) => event.type === 'action_batch_proposed'),
         ).toMatchObject({ batchId: 'batch-price-1' });
         expect(events.filter((event) => event.type === 'token')).toEqual([
-            { type: 'token', text: 'Doanh thu là 555.000 đồng.' },
             {
                 type: 'token',
-                text: '\n\nMình đã chuẩn bị 1 đề xuất. Chọn từng dòng hoặc xác nhận các dòng bạn đã chọn.',
+                text: expect.stringMatching(
+                    /555\.000.*\n\nMình đã chuẩn bị 1 đề xuất/u,
+                ),
             },
         ]);
         expect(mockRepository.saveMessage).toHaveBeenLastCalledWith(
             expect.objectContaining({
-                content: expect.stringContaining(
-                    'Doanh thu là 555.000 đồng.\n\nMình đã chuẩn bị 1 đề xuất',
-                ),
+                content: expect.stringContaining('Mình đã chuẩn bị 1 đề xuất'),
                 metadata: expect.objectContaining({
                     dataSources: [
                         { kind: 'live_data', label: 'Dữ liệu live của shop' },

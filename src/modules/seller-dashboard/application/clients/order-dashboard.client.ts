@@ -2,6 +2,7 @@
 
 import { BadGatewayException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { SellerOrderLookup } from '@/modules/seller-dashboard/application/types/seller-dashboard.types';
 import type { SellerDashboardDateRange } from '@/modules/seller-dashboard/application/types/seller-dashboard.types';
 
 export interface OrderDashboardSnapshot {
@@ -80,6 +81,39 @@ export class OrderDashboardClient {
             'http://localhost:3011',
         );
         this.token = config.get<string>('INTERNAL_SERVICE_TOKEN', '');
+    }
+
+    // Dùng API seller có kiểm tra quyền đơn hàng và ownership. Chỉ nhận kết quả khớp đúng mã,
+    // rồi lấy các trường tài chính/trạng thái cần thiết, không đưa thông tin người mua sang Copilot.
+    async getOrderByNumber(
+        owner: { userId: string; email: string; permissions: string[] },
+        orderNumber: string,
+    ): Promise<SellerOrderLookup | null> {
+        const params = new URLSearchParams({
+            search: orderNumber,
+            pageSize: '10',
+        });
+        const response = await fetch(
+            `${this.baseUrl}/api/v1/seller/orders?${params}`,
+            {
+                headers: {
+                    accept: 'application/json',
+                    'x-user-id': owner.userId,
+                    'x-user-email': owner.email,
+                    'x-user-permissions': owner.permissions.join(','),
+                    'x-internal-service-token': this.token,
+                },
+                signal: AbortSignal.timeout(5_000),
+            },
+        );
+        if (!response.ok)
+            throw new BadGatewayException('Không thể tra đơn hàng của shop.');
+        const body = (await response.json()) as { items: SellerOrderLookup[] };
+        return (
+            body.items.find(
+                (order) => order.orderNumber.toUpperCase() === orderNumber,
+            ) ?? null
+        );
     }
 
     // Gọi Order Service bằng shared token; chỉ yêu cầu thống kê bổ sung theo kỳ khi BinGPT cần.
