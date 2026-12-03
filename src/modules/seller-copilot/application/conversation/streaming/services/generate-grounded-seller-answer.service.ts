@@ -26,6 +26,7 @@ import type { SellerCopilotProductCatalogSnapshot } from '@/modules/seller-copil
 import { buildSellerCopilotInsights } from '@/modules/seller-copilot/application/answer/modes/shop-data/insights/build-seller-copilot-insights.util';
 import {
     buildShopDataMetricReply,
+    REVENUE_RECOGNITION_REPLY,
 } from '@/modules/seller-copilot/application/answer/modes/shop-data/presentation/build-shop-data-metric-reply.util';
 import {
     mapSellerCopilotCitations,
@@ -168,7 +169,45 @@ export class GenerateGroundedSellerAnswerService {
             (task) => task.shopDataIntent === 'recent_orders',
         );
 
+        // Quy tắc tài chính khai báo rõ nguồn. Chỉ gắn citation khi đã truy xuất được đúng miền tài liệu.
+        const feeEvidence = evidence.filter(
+            (hit) => hit.domainCode === 'fees-settlement',
+        );
         const financeQuestion = request.message;
+        // Chỉ dùng quy tắc hủy nếu chunk thực tế chứa cả hai mốc vận đơn và giải thích việc hủy.
+        const cancellationEvidence = evidence.filter(
+            (hit) =>
+                hit.domainCode === 'order-processing' &&
+                /hủy/iu.test(hit.content) &&
+                hit.content.includes('READY_TO_SHIP') &&
+                hit.content.includes('PICKUP_ASSIGNED'),
+        );
+        const cancellationReply =
+            interactionMode === 'knowledge' &&
+            cancellationEvidence.length > 0 &&
+            answerTasks.some((task) =>
+                task.resolvedQuestion.startsWith(
+                    'Điều kiện hủy đơn của seller',
+                ),
+            )
+                ? 'Shop có thể hủy khi đơn còn CONFIRMED và giao nhận ở TO_SHIP. Nếu đã tạo vận đơn, chỉ hủy khi vận đơn còn READY_TO_SHIP hoặc PICKUP_ASSIGNED và hãng chưa lấy kiện. Shop cần nhập lý do hủy. Sau khi hãng lấy kiện hoặc đơn đã ở SHIPPING, DELIVERED hay COMPLETED, luồng này không cho hủy.'
+                : undefined;
+        const fixedKnowledgeReply =
+            interactionMode === 'knowledge' && feeEvidence.length
+                ? /trạng thái.*(?:tính|ghi nhận) doanh thu/iu.test(
+                      financeQuestion,
+                  )
+                    ? REVENUE_RECOGNITION_REPLY
+                    : /doanh thu.*(?:đoán|tính).*(?:hoàn|trả).*khách/iu.test(
+                            financeQuestion,
+                        )
+                      ? 'Số tiền hoàn cần đối chiếu theo từng yêu cầu trả hàng. Doanh thu Dashboard là tổng tiền hàng theo kỳ. Bạn có thể xem trạng thái yêu cầu tại mục Xử lý hoàn hàng.'
+                      : /(?:khi nào|ngày nào|thời điểm).*tiền về ngân hàng/iu.test(
+                              financeQuestion,
+                          )
+                        ? 'Tài liệu không nêu ngày tiền về cho từng yêu cầu. Bạn có thể xem trạng thái rút tiền trong mục Ví. Muốn xác nhận ngân hàng đã ghi có, hãy đối chiếu giao dịch tại ngân hàng.'
+                        : undefined
+                : undefined;
         const walletComparison =
             readsShopData &&
             /doanh thu.*số dư ví|số dư ví.*doanh thu/iu.test(financeQuestion)
@@ -210,6 +249,14 @@ export class GenerateGroundedSellerAnswerService {
             });
             yield { type: 'data_sources', items: dataSources };
             if (insights.length) yield { type: 'insight', items: insights };
+        } else if (cancellationReply) {
+            assistantReply = cancellationReply;
+            citations = mapSellerCopilotCitations(cancellationEvidence);
+            yield { type: 'sources', items: citations };
+        } else if (fixedKnowledgeReply) {
+            assistantReply = fixedKnowledgeReply;
+            citations = mapSellerCopilotCitations(feeEvidence);
+            yield { type: 'sources', items: citations };
         } else if (walletComparison) {
             assistantReply = walletComparison;
         } else if (metricReply) {

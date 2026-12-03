@@ -118,8 +118,9 @@ Hồ sơ shop có thể lưu tài khoản nhận tiền và yêu cầu thay đ�
 Những thông tin hồ sơ này không phải lịch sử giao dịch, không xác nhận ngân hàng
 đã nhận lệnh chuyển tiền và không cho biết shop còn được thanh toán bao nhiêu.
 
-Hiện chưa có dữ liệu tra cứu mức phí nền tảng theo đơn, các khoản khấu trừ, lịch
-đối soát, số tiền thực nhận hoặc ngày tiền về. Vì vậy chưa thể tính chính xác
+Seller Center có mục Ví để xem số dư khả dụng, khoản tiền hàng đang chờ, số tiền
+đang giữ cho yêu cầu rút và lịch sử rút tiền. BinGPT chưa truy cập được sổ đối
+soát hoặc xác minh thời điểm tiền về ngân hàng. Vì vậy chưa thể tính chính xác
 khoản tiền ròng shop sẽ nhận chỉ từ thông tin đơn hàng, trang tổng quan hoặc tài
 khoản ngân hàng đã lưu.
 
@@ -149,5 +150,6 @@ hạn tra cứu từng yêu cầu.
 
 Các quy tắc được đối chiếu với luồng đặt hàng, giao nhận, thống kê doanh thu và
 hồ sơ đăng ký shop trong hệ thống. BinGPT có thể giải thích cách tính phí giao
-hàng, ghi nhận tiền thu hộ và doanh thu; hiện chưa tra cứu được phí nền tảng,
-bảng đối soát, khoản tiền thực nhận hoặc giao dịch ngân hàng thực tế.
+hàng, ghi nhận tiền thu hộ và doanh thu; BinGPT chưa tra cứu được phí nền tảng,
+bảng đối soát hoặc giao dịch ngân hàng thực tế. Chủ shop xem số dư và yêu cầu
+rút tiền trong mục Ví.

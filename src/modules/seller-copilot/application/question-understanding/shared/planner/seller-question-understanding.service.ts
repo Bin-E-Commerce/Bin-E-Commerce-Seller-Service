@@ -87,11 +87,28 @@ export class SellerQuestionUnderstandingService {
             /^(?:con )?don (?:da |bi )?huy (?:thi )?(?:co )?bao nhieu[.!?]*$/u.test(
                 normalized,
             );
+        // Trong Tài liệu, câu hủy đơn trước khi giao và các lượt hỏi mốc lấy hàng dùng cùng quy trình đơn.
+        // Giữ trả hàng/hoàn tiền là nguồn riêng nếu seller hỏi trực tiếp nghiệp vụ đó.
+        const recentUserQuestions = context.history
+            .filter((item) => item.role === 'user')
+            .slice(-2);
+        const hasCancellationContext = recentUserQuestions.some((item) =>
+            /\b(?:huy don|don\b.{0,120}\bhuy)\b/u.test(
+                normalizeSellerCommandText(item.content),
+            ),
+        );
+        const cancellationPolicy =
+            interactionMode === 'knowledge' &&
+            !/\b(?:tra hang|hoan tien)\b/u.test(normalized) &&
+            (/\b(?:huy don|don\b.{0,120}\bhuy)\b/u.test(normalized) ||
+                (hasCancellationContext &&
+                    /\b(?:van don|chua lay|dang giao)\b/u.test(normalized)));
         if (
             orderTask ||
             inventoryRead ||
             revenueRule ||
-            cancelledCount
+            cancelledCount ||
+            cancellationPolicy
         ) {
             const direct = validateSellerQuestionPlan(
                 {
@@ -100,17 +117,24 @@ export class SellerQuestionUnderstandingService {
                     tasks: [
                         orderTask ?? {
                             requestType: 'READ_QUERY',
-                            domain: revenueRule
-                                ? 'seller-revenue'
-                                : cancelledCount
-                                  ? 'seller-orders'
-                                  : 'seller-products-inventory',
-                            resolvedQuestion: context.question,
-                            shopDataIntent: revenueRule
-                                ? 'revenue_recognition'
-                                : cancelledCount
-                                  ? 'order_status_count'
-                                  : 'product_detail',
+                            domain: cancellationPolicy
+                                ? 'order-processing'
+                                : revenueRule
+                                  ? 'seller-revenue'
+                                  : cancelledCount
+                                    ? 'seller-orders'
+                                    : 'seller-products-inventory',
+                            resolvedQuestion: cancellationPolicy
+                                ? 'Điều kiện hủy đơn của seller trước và sau khi hãng vận chuyển lấy kiện, đơn CONFIRMED/TO_SHIP và vận đơn READY_TO_SHIP/PICKUP_ASSIGNED. ' +
+                                  context.question
+                                : context.question,
+                            shopDataIntent: cancellationPolicy
+                                ? null
+                                : revenueRule
+                                  ? 'revenue_recognition'
+                                  : cancelledCount
+                                    ? 'order_status_count'
+                                    : 'product_detail',
                         },
                     ],
                     clarificationQuestion: null,
