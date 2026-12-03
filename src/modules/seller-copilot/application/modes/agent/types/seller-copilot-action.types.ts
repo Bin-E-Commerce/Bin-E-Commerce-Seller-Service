@@ -12,8 +12,7 @@ export interface SellerCopilotInventoryProposalPayload {
     recommendationReason?: 'LOW_STOCK';
 }
 
-export interface SellerCopilotLowStockProposalPayload
-    extends SellerCopilotInventoryProposalPayload {
+export interface SellerCopilotLowStockProposalPayload extends SellerCopilotInventoryProposalPayload {
     kind: 'SET_INVENTORY';
     lowStockThreshold: number;
     reserved: number;
@@ -83,7 +82,7 @@ export interface SellerCopilotActionProposalRecord {
     ownerUserId: string;
     shopId: string;
     batchId: string | null;
-    status: 'pending' | 'processing' | 'completed' | 'failed';
+    status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled';
     payload: SellerCopilotActionProposalPayload;
     expiresAt: Date;
     result?: Record<string, unknown> | null;

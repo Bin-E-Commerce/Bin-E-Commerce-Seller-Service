@@ -49,7 +49,8 @@ export class SellerCopilotMessage {
             batchId?: string | null;
             payload: SellerCopilotActionProposalPayload;
             expiresAt: string;
-            status?: 'pending' | 'processing' | 'completed' | 'failed';
+            status?:
+                'pending' | 'processing' | 'completed' | 'failed' | 'cancelled';
             result?: Record<string, unknown>;
         };
         actionProposals?: Array<{
@@ -57,7 +58,8 @@ export class SellerCopilotMessage {
             batchId: string;
             payload: SellerCopilotActionProposalPayload;
             expiresAt: string;
-            status?: 'pending' | 'processing' | 'completed' | 'failed';
+            status?:
+                'pending' | 'processing' | 'completed' | 'failed' | 'cancelled';
             result?: Record<string, unknown>;
         }>;
     } | null;

@@ -443,6 +443,45 @@ export class TypeOrmSellerCopilotRepository implements SellerCopilotRepositoryPo
         });
     }
 
+    // Khóa từng proposal trong scope giống bước xác nhận để xác nhận và hủy không thể cùng thắng.
+    // Sắp ID khi khóa để hai lượt hủy trùng batch không khóa ngược thứ tự.
+    // Đồng bộ lịch sử trong transaction của từng proposal, kể cả khi client mất phản hồi và thử lại.
+    async cancelPendingActionProposals(
+        scope: SellerCopilotScope,
+        proposalIds: string[],
+    ): Promise<string[]> {
+        const cancelled: string[] = [];
+        for (const proposalId of [...new Set(proposalIds)].sort()) {
+            const accepted = await this.dataSource.transaction(
+                async (manager) => {
+                    const repository = manager.getRepository(
+                        SellerCopilotActionProposal,
+                    );
+                    const proposal = await repository.findOne({
+                        where: { ...scope, id: proposalId },
+                        lock: { mode: 'pessimistic_write' },
+                    });
+                    // Chỉ pending được hủy; coi lần hủy lặp là thành công và giữ nguyên kết quả đã lưu.
+                    if (proposal?.status === 'cancelled') return true;
+                    if (proposal?.status !== 'pending') return false;
+
+                    proposal.status = 'cancelled';
+                    proposal.completedAt = new Date();
+                    await repository.save(proposal);
+                    await this.updateActionProposalMessageStatus(
+                        manager,
+                        proposal.conversationId,
+                        proposalId,
+                        'cancelled',
+                    );
+                    return true;
+                },
+            );
+            if (accepted) cancelled.push(proposalId);
+        }
+        return cancelled;
+    }
+
     // Hoàn tất proposal trong transaction, chỉ chấp nhận trạng thái processing để không ghi đè kết quả terminal.
     // Đồng thời cập nhật metadata message assistant để reload lịch sử hiển thị cùng trạng thái với proposal.
     // Trả false nếu proposal đã terminal; caller không được báo kết quả mới khi trạng thái DB không đổi.
@@ -484,7 +523,7 @@ export class TypeOrmSellerCopilotRepository implements SellerCopilotRepositoryPo
         manager: EntityManager,
         conversationId: string,
         proposalId: string,
-        status: 'processing' | 'completed' | 'failed',
+        status: 'processing' | 'completed' | 'failed' | 'cancelled',
         result?: Record<string, unknown>,
     ): Promise<void> {
         const messageRepository = manager.getRepository(SellerCopilotMessage);

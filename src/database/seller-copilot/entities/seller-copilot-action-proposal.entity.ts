@@ -27,7 +27,7 @@ export class SellerCopilotActionProposal {
     batchId: string | null;
 
     @Column({ type: 'varchar', length: 40 })
-    status: 'pending' | 'processing' | 'completed' | 'failed';
+    status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled';
 
     @Column({ type: 'jsonb' })
     payload: SellerCopilotActionProposalPayload;

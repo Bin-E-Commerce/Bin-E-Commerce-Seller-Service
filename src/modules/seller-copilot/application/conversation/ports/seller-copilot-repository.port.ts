@@ -47,7 +47,8 @@ export type SellerCopilotMessageRecord = {
             batchId?: string | null;
             payload: SellerCopilotActionProposalPayload;
             expiresAt: string;
-            status?: 'pending' | 'processing' | 'completed' | 'failed';
+            status?:
+                'pending' | 'processing' | 'completed' | 'failed' | 'cancelled';
             result?: Record<string, unknown>;
         };
         actionProposals?: Array<{
@@ -55,7 +56,8 @@ export type SellerCopilotMessageRecord = {
             batchId: string;
             payload: SellerCopilotActionProposalPayload;
             expiresAt: string;
-            status?: 'pending' | 'processing' | 'completed' | 'failed';
+            status?:
+                'pending' | 'processing' | 'completed' | 'failed' | 'cancelled';
             result?: Record<string, unknown>;
         }>;
     } | null;
@@ -217,6 +219,12 @@ export interface SellerCopilotRepositoryPort {
         proposalId: string,
         nextAvailable: number,
     ): Promise<SellerCopilotActionProposalRecord | null>;
+
+    // Hủy các proposal chưa được claim trong tenant và trả ID đã hủy để client đối soát.
+    cancelPendingActionProposals(
+        scope: SellerCopilotScope,
+        proposalIds: string[],
+    ): Promise<string[]>;
 
     // Chuyển processing sang terminal; false báo rằng request khác đã đóng proposal hoặc scope không còn hợp lệ.
     completeActionProposal(

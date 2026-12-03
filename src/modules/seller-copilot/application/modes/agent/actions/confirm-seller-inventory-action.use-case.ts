@@ -202,6 +202,16 @@ export class ConfirmSellerInventoryActionUseCase {
         return results;
     }
 
+    // Hủy trong shop của seller đã xác thực; bước này chỉ cập nhật proposal và history, không gọi Product Service.
+    async cancelBatch(ownerUserId: string | undefined, proposalIds: string[]) {
+        const shop = await this.access.resolveActiveShop(ownerUserId);
+        const cancelledIds = await this.repository.cancelPendingActionProposals(
+            { ownerUserId: shop.ownerUserId, shopId: shop.id },
+            proposalIds,
+        );
+        return { cancelledIds };
+    }
+
     // Seller có thể chỉnh target của một đề xuất tồn kho trước khi xác nhận; Product Service vẫn kiểm tra stale state lần cuối.
     async reviseInventoryProposal(input: {
         ownerUserId: string | undefined;

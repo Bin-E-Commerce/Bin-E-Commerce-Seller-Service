@@ -71,6 +71,19 @@ export class SellerCopilotController {
         });
     }
 
+    // Giữ cùng giới hạn batch và lấy owner từ Gateway; use case từ chối hủy proposal đã được claim.
+    @Post('actions/cancel-batch')
+    @HttpCode(HttpStatus.OK)
+    cancelActionBatch(
+        @Headers('x-user-id') ownerUserId: string,
+        @Body() body: ConfirmSellerCopilotActionsDto,
+    ) {
+        return this.confirmInventoryAction.cancelBatch(
+            ownerUserId,
+            body.proposalIds,
+        );
+    }
+
     // Chỉnh target của proposal tồn kho đang chờ; repository xác minh trạng thái, hạn dùng và tenant trước khi lưu.
     @Patch('actions/:proposalId')
     reviseInventoryProposal(
