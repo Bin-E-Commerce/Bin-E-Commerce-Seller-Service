@@ -5,6 +5,7 @@ import { normalizeSellerCommandText } from '@/modules/seller-copilot/application
 import {
     AGENT_LOW_STOCK_PRESET_PATTERN,
     AGENT_RELATIVE_STOCK_PATTERN,
+    AGENT_SET_STOCK_BY_SKU_PATTERN,
     AGENT_STOCK_WITHOUT_QUANTITY_PATTERN,
 } from '@/modules/seller-copilot/application/question-understanding/modes/agent/planner-rule';
 import {
@@ -162,7 +163,8 @@ export class SellerQuestionUnderstandingService {
         // Giữ nguyên phép tính và SKU của lệnh tường minh. Giá trị gốc và đích vẫn được kiểm tra ở bước tạo preview.
         if (
             AGENT_LOW_STOCK_PRESET_PATTERN.test(agentCommand) ||
-            AGENT_RELATIVE_STOCK_PATTERN.test(agentCommand)
+            AGENT_RELATIVE_STOCK_PATTERN.test(agentCommand) ||
+            AGENT_SET_STOCK_BY_SKU_PATTERN.test(agentCommand)
         ) {
             const plan = validateSellerQuestionPlan(
                 {

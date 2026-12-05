@@ -152,6 +152,31 @@ describe('SellerQuestionUnderstandingService', () => {
         },
     );
 
+    // Lệnh đổi tồn có đủ SKU và số đích đi thẳng tới bước xem trước, giữ nguyên câu gốc.
+    it('should route an explicit stock target by SKU without asking the model', async () => {
+        // Arrange
+        const question = '@tồn-kho đổi SKU BIN-9FA7AC87-5CB9039E34DC lên 50';
+
+        // Act
+        const result = await target.understand({
+            question,
+            interactionMode: 'agent',
+        });
+
+        // Assert
+        expect(result).toMatchObject({
+            status: 'READY',
+            tasks: [
+                {
+                    requestType: 'CHANGE_REQUEST',
+                    domain: 'seller-products-inventory',
+                    resolvedQuestion: question,
+                },
+            ],
+        });
+        expect(mockPlanner.classify).not.toHaveBeenCalled();
+    });
+
     // Cùng câu ở mode chỉ đọc hoặc khi ghép với lệnh khác phải đi qua phân loại thông thường để giữ đầy đủ ý định.
     it.each([
         ['shop_data', 'Tạo đề xuất bổ sung hàng cho các biến thể sắp hết.'],

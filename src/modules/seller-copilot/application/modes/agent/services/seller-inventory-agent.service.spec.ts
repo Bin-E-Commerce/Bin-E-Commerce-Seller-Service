@@ -59,6 +59,34 @@ describe('SellerInventoryAgentService', () => {
         expect(repository.createActionProposal).toHaveBeenCalledTimes(1);
     });
 
+    // Product Service cần nhận đúng mã SKU để không tìm thêm động từ “đổi” trong catalog.
+    it('should search by SKU alone when setting stock with “đổi SKU”', async () => {
+        // Arrange
+        const sku = 'BIN-9FA7AC87-5CB9039E34DC';
+        client.search.mockResolvedValue([
+            { ...candidate, sku, sellerSku: null, available: 28 },
+        ]);
+
+        // Act
+        const result = await target.prepare({
+            ownerUserId: 'owner-1',
+            shopId: 'shop-1',
+            conversationId: 'conversation-1',
+            message: `@tồn-kho đổi SKU ${sku} lên 50`,
+        });
+
+        // Assert
+        expect(client.search).toHaveBeenCalledWith('shop-1', sku);
+        expect(result).toMatchObject({
+            kind: 'proposal',
+            payload: {
+                variantId: 'variant-1',
+                expectedAvailable: 28,
+                nextAvailable: 50,
+            },
+        });
+    });
+
     // Chọn một biến thể rồi nói “lên N” phải giữ SKU, bỏ tồn cũ khỏi query và chỉ đặt đúng target đó.
     it('sets the requested target stock for a selected SKU without searching its old stock value', async () => {
         const result = await target.prepare({

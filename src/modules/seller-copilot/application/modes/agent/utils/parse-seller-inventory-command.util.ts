@@ -82,6 +82,7 @@ export function parseSellerInventoryCommand(
         'cập',
         'nhật',
         'chỉnh',
+        'đổi',
         'đưa',
         'đặt',
         'tăng',
