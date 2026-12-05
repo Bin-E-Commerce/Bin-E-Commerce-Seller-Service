@@ -6,6 +6,7 @@ import type { SellerInventoryAgentService } from '@/modules/seller-copilot/appli
 import type { SellerCopilotTaskRouting } from '@/modules/seller-copilot/application/answer/shared/utils/route-seller-copilot-tasks.util';
 import type { SellerDashboardRange } from '@/modules/seller-dashboard/application/types/seller-dashboard.types';
 import type { SellerCopilotProductCatalogSnapshot } from '@/modules/seller-copilot/application/answer/shared/types/seller-copilot-insight.types';
+import type { SellerCopilotProductDetailStatus } from '@/modules/seller-copilot/application/answer/modes/shop-data/types/seller-copilot-shop-data-presentation.types';
 
 // Giữ nguyên các nguồn đã tải và cờ quyết định để use case chọn abstain hay tiếp tục trả lời.
 export interface LoadedSellerCopilotContext {
@@ -13,6 +14,7 @@ export interface LoadedSellerCopilotContext {
     dashboardRange: SellerDashboardRange | null;
     shopSnapshot?: Awaited<ReturnType<SellerDashboardService['getOverview']>>;
     productCatalog?: SellerCopilotProductCatalogSnapshot;
+    productDetailStatus?: SellerCopilotProductDetailStatus;
     accountProfile?: Awaited<ReturnType<AuthUserClient['getCopilotProfile']>>;
     evidence: SellerKnowledgeSearchHit[];
     originalQuestionWasRetried: boolean;

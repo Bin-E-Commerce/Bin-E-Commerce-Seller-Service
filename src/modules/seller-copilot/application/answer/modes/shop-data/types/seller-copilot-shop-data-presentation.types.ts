@@ -25,6 +25,14 @@ export type SellerCopilotProductPresentation =
     | 'detail'
     | 'overview';
 
+// Kết quả tra cứu chi tiết cho phép answer giữ câu hỏi gốc, làm rõ hoặc báo thiếu đúng mã.
+export type SellerCopilotProductDetailStatus =
+    | 'unscoped'
+    | 'explicit_match'
+    | 'context_match'
+    | 'sku_not_found'
+    | 'product_unresolved';
+
 // Hợp đồng đã chuẩn hóa để data loader, answer context và card builder cùng chọn một nguồn.
 export interface SellerCopilotShopDataPresentation {
     tasks: SellerQuestionTask[];

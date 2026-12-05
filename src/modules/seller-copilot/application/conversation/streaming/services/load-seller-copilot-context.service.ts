@@ -18,6 +18,7 @@ import { resolveSellerCopilotRange } from '@/modules/seller-copilot/application/
 import type { SellerCopilotTaskRouting } from '@/modules/seller-copilot/application/answer/shared/utils/route-seller-copilot-tasks.util';
 import { selectSellerCopilotEvidence } from '@/modules/seller-copilot/application/answer/shared/utils/seller-copilot-evidence.util';
 import { buildShopDataAnswerContext } from '@/modules/seller-copilot/application/answer/modes/shop-data/context/build-shop-data-context.util';
+import { scopeProductDetailCatalog } from '@/modules/seller-copilot/application/answer/modes/shop-data/products/scope-product-detail-catalog.util';
 import type { SellerCopilotShopDataPresentation } from '@/modules/seller-copilot/application/answer/modes/shop-data/types/seller-copilot-shop-data-presentation.types';
 import type { LoadedSellerCopilotContext } from '@/modules/seller-copilot/application/conversation/streaming/types/loaded-seller-copilot-context.types';
 
@@ -121,6 +122,7 @@ export class LoadSellerCopilotContextService {
             ) ?? false;
         let shopSnapshot: LoadedSellerCopilotContext['shopSnapshot'];
         let productCatalog: LoadedSellerCopilotContext['productCatalog'];
+        let productDetailStatus: LoadedSellerCopilotContext['productDetailStatus'];
         let accountProfile: LoadedSellerCopilotContext['accountProfile'];
 
         // Chỉ gọi service mà task yêu cầu; allSettled giữ lại dữ liệu nguồn thành công nếu nguồn phụ bị lỗi.
@@ -194,70 +196,24 @@ export class LoadSellerCopilotContextService {
                 );
             }
 
-            // Catalog chi tiết chỉ giữ đúng product từ insight hoặc đúng mã SKU được người bán chỉ định.
+            // Câu hỏi một sản phẩm dùng cùng tập kết quả cho prompt và card; lượt nhiều tác vụ vẫn giữ catalog chung.
             if (
                 productCatalogResult.status === 'fulfilled' &&
                 productCatalogResult.value
             ) {
                 productCatalog = productCatalogResult.value;
-                const referencedProductId = answerTasks.find(
-                    (task) => task.productId,
-                )?.productId;
-                if (referencedProductId) {
-                    const referencedProducts = productCatalog.items.filter(
-                        (product) => product.productId === referencedProductId,
-                    );
-                    productCatalog = {
-                        ...productCatalog,
-                        items: referencedProducts,
-                        totalCount: referencedProducts.length,
-                        hasMore: false,
-                    };
-                }
-                // Chỉ giới hạn theo một SKU khi có đúng một task chi tiết; yêu cầu danh sách/ghép nhiều SKU giữ tập dữ liệu riêng.
-                const skuTokens = Array.from(
-                    (
-                        originalQuestion +
-                        ' ' +
-                        answerTasks
-                            .map((task) => task.resolvedQuestion)
-                            .join(' ')
-                    ).matchAll(
-                        /\bSKU(?:\s*[:#]\s*|\s+)["“`]?(?<code>[A-Za-z0-9]+(?:[._/-]?[A-Za-z0-9]+)*)(?![\p{L}\p{N}_/-])/giu,
-                    ),
-                    (match) => match.groups?.code ?? '',
-                ).filter(
-                    (token) =>
-                        /[0-9._/-]/u.test(token) || /^[A-Z]{2,}$/u.test(token),
-                );
-                const explicitSku =
+                const [productTask] = answerTasks;
+                if (
                     answerTasks.length === 1 &&
-                    answerTasks[0]?.shopDataIntent === 'product_detail' &&
-                    new Set(skuTokens.map((token) => token.toLowerCase()))
-                        .size === 1
-                        ? skuTokens[0]?.toLowerCase()
-                        : undefined;
-                if (explicitSku) {
-                    // Card và model chỉ thấy biến thể khớp mã, không lẫn giá/tồn của size khác.
-                    const matchingProducts = productCatalog.items
-                        .map((product) => ({
-                            ...product,
-                            variants: product.variants.filter(
-                                (variant) =>
-                                    variant.sku.toLowerCase() === explicitSku ||
-                                    variant.sellerSku?.toLowerCase() ===
-                                        explicitSku,
-                            ),
-                        }))
-                        .filter((product) => product.variants.length);
-                    if (!matchingProducts.length) {
-                        contextData.productSkuNotFound = true;
-                    }
-                    productCatalog = {
-                        ...productCatalog,
-                        items: matchingProducts,
-                        totalCount: matchingProducts.length,
-                    };
+                    productTask?.requestType === 'READ_QUERY'
+                ) {
+                    const scoped = scopeProductDetailCatalog({
+                        catalog: productCatalog,
+                        task: productTask,
+                        question: originalQuestion,
+                    });
+                    productCatalog = scoped.catalog;
+                    productDetailStatus = scoped.status;
                 }
                 contextData.productCatalog = productCatalog;
 
@@ -288,7 +244,8 @@ export class LoadSellerCopilotContextService {
                 // Không dựng danh sách giả nếu Product Service lỗi; ghi rõ nguồn thiếu để answer không khẳng định catalog đầy đủ.
                 contextData.unavailableSources = [
                     ...((contextData.unavailableSources as
-                        string[] | undefined) ?? []),
+                        | string[]
+                        | undefined) ?? []),
                     'Danh sách sản phẩm và phân loại',
                 ];
                 this.logUnavailableSource(
@@ -306,7 +263,8 @@ export class LoadSellerCopilotContextService {
             } else {
                 contextData.unavailableSources = [
                     ...((contextData.unavailableSources as
-                        string[] | undefined) ?? []),
+                        | string[]
+                        | undefined) ?? []),
                     'Hồ sơ tài khoản/shop',
                 ];
                 this.logUnavailableSource(
@@ -422,8 +380,8 @@ export class LoadSellerCopilotContextService {
         const evidence = selectSellerCopilotEvidence(evidenceGroups);
         const hasContextData = Boolean(
             contextData.liveData ||
-            contextData.profile ||
-            contextData.productCatalog,
+                contextData.profile ||
+                contextData.productCatalog,
         );
         const hasContextPayload = Object.keys(contextData).length > 0;
         const hasUnansweredKnowledge =
@@ -434,6 +392,7 @@ export class LoadSellerCopilotContextService {
             dashboardRange,
             shopSnapshot,
             productCatalog,
+            productDetailStatus,
             accountProfile,
             evidence,
             originalQuestionWasRetried,

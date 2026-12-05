@@ -141,6 +141,7 @@ export class GenerateGroundedSellerAnswerService {
             hasUnansweredKnowledge,
             originalQuestionWasRetried,
             productCatalog,
+            productDetailStatus,
             routing,
             shopSnapshot,
         } = context;
@@ -229,11 +230,17 @@ export class GenerateGroundedSellerAnswerService {
         // Không gọi model khi không có nguồn shop cần thiết hoặc knowledge-only không có tài liệu làm căn cứ.
         if (contextData.rangeClarification) {
             // Use case đã chuẩn bị câu hỏi làm rõ; không được gọi model bằng một range mặc định.
-        } else if (contextData.productSkuNotFound) {
+        } else if (productDetailStatus === 'sku_not_found') {
             // Catalog đã lọc theo SKU; không cho model chọn sản phẩm khác hoặc lặp lại dữ liệu từ history.
             assistantReply = productCatalog?.hasMore
                 ? 'Mình chưa tìm thấy SKU này trong phần danh mục đã tải. Bạn kiểm tra lại mã rồi gửi lại giúp mình nhé.'
                 : 'Mình không tìm thấy SKU này trong danh mục của shop. Bạn kiểm tra lại mã rồi gửi lại giúp mình nhé.';
+            answerStatus = 'unsupported';
+            answerStatusReason = 'insufficient_evidence';
+        } else if (productDetailStatus === 'product_unresolved') {
+            // Không dùng lịch sử hoặc toàn bộ danh mục để đoán khi chưa xác định được đúng một sản phẩm.
+            assistantReply =
+                'Mình chưa xác định được sản phẩm bạn muốn xem. Bạn gửi tên đầy đủ hoặc mã SKU giúp mình nhé.';
             answerStatus = 'unsupported';
             answerStatusReason = 'insufficient_evidence';
         } else if (stockProduct) {
@@ -289,7 +296,8 @@ export class GenerateGroundedSellerAnswerService {
         } else if (readsShopData && !context.hasContextData) {
             // Lỗi nguồn khác với catalog/range rỗng; không gọi model để model suy diễn thành số 0 hay “không có dữ liệu”.
             const unavailableSources = contextData.unavailableSources as
-                string[] | undefined;
+                | string[]
+                | undefined;
             assistantReply = unavailableSources?.length
                 ? `Mình chưa tải được ${unavailableSources.join(', ')} lúc này nên chưa thể xác minh dữ liệu shop. Bạn thử lại sau nhé.`
                 : 'Mình chưa tải được hồ sơ hoặc dữ liệu live của shop lúc này. Bạn thử lại sau nhé.';
@@ -314,9 +322,10 @@ export class GenerateGroundedSellerAnswerService {
                 message: 'Đang tổng hợp câu trả lời…',
             };
 
-            // Knowledge tasks được trả lời theo câu đã chuẩn hóa; Chat giữ nguyên câu người dùng.
+            // Giữ câu gốc khi nó đã khớp tên/SKU để phần diễn giải không lấy lại sản phẩm của lượt trước.
             const questions = [
-                ...(interactionMode === 'chat'
+                ...(interactionMode === 'chat' ||
+                productDetailStatus === 'explicit_match'
                     ? [request.message.trim()]
                     : answerTasks.map((task) => task.resolvedQuestion)),
                 ...(hasUnansweredKnowledge

@@ -1,6 +1,9 @@
 // Kiểm thử điều phối hội thoại bằng dependency giả; không gọi AI provider hoặc database thật.
 import { NotFoundException } from '@nestjs/common';
-import type { SellerCopilotInsight } from '@/modules/seller-copilot/application/answer/shared/types/seller-copilot-insight.types';
+import type {
+    SellerCopilotInsight,
+    SellerCopilotProductCatalogItemInsight,
+} from '@/modules/seller-copilot/application/answer/shared/types/seller-copilot-insight.types';
 import type { SellerCopilotRepositoryPort } from '@/modules/seller-copilot/application/conversation/ports/seller-copilot-repository.port';
 import type {
     SellerCopilotEvent,
@@ -1786,100 +1789,281 @@ describe('StreamSellerCopilotUseCase', () => {
         );
     });
 
-    // Câu hỏi sản phẩm nhận catalog đầy đủ có ảnh/biến thể; không dùng search mười candidate làm danh sách giả.
-    it('adds the full product catalog without searching Qdrant or variant candidates', async () => {
-        const request = {
-            message: 'Áo xanh còn bao nhiêu trong kho?',
-            range: '30d' as const,
-            interactionMode: 'shop_data' as const,
-        };
-        const preparedChat = await prepareChat(request);
-        mockUnderstanding.understand.mockResolvedValue({
-            status: 'READY',
-            contextRelation: 'NEW_TOPIC',
-            tasks: [
-                {
-                    requestType: 'READ_QUERY',
-                    domain: 'seller-products-inventory',
-                    resolvedQuestion: request.message,
-                    shopDataIntent: 'product_detail',
-                },
-            ],
-            clarificationQuestion: null,
-            failureReason: null,
-        });
-        mockDashboard.getOverview.mockResolvedValue({
-            generatedAt: '2026-10-05T00:00:00.000Z',
-            timezone: 'Asia/Ho_Chi_Minh',
-            range: '30d',
-            kpis: { pendingReturns: 0 },
-            orderStatusCounts: [],
-            latestOrders: [],
-            recentReturnOrders: [],
-            recentReturnOrdersHasMore: false,
-            topProducts: [],
-            revenueTrend: [],
-        });
-        mockAuthUser.getCopilotProfile.mockResolvedValue({
-            fullName: 'Người bán',
-            email: 'seller@example.test',
-            phone: '0900000000',
-            role: 'seller',
-            status: 'active',
-        });
-        mockInventoryAgent.getProductCatalog.mockResolvedValue({
-            items: [
-                {
-                    productId: 'product-1',
-                    name: 'Áo xanh',
-                    description: 'Áo thể thao.',
-                    thumbnailUrl: 'https://cdn.example.test/shirt.jpg',
-                    status: 'ACTIVE',
-                    totalSold: 4,
-                    availableTotal: 7,
-                    variantCount: 1,
-                    hasMoreVariants: false,
-                    variants: [
-                        {
-                            variantId: 'variant-1',
-                            name: 'Size M',
-                            sku: 'SKU-1',
-                            sellerSku: 'SHOP-1',
-                            options: [{ name: 'Size', value: 'M' }],
-                            price: 185000,
-                            originalPrice: null,
-                            available: 7,
-                            reserved: 2,
-                            quantitySold: 4,
-                            lowStockThreshold: 5,
-                            thumbnailUrl: 'https://cdn.example.test/shirt.jpg',
+    // Tái hiện catalog sáu sản phẩm, kiểm tra cùng một phạm vi giữa prompt và card SSE, kể cả khi câu trước nói về sản phẩm khác.
+    it.each([
+        {
+            message:
+                'thông tin của sản phẩm này Quần dài nam dáng suông phối lớp màu đen',
+            intent: 'product_detail',
+            expectedCount: 1,
+        },
+        {
+            message:
+                'Thong tin cua san pham nay quan dai nam dang suong phoi lop mau den',
+            intent: 'product_catalog',
+            expectedCount: 1,
+        },
+        {
+            message:
+                'giá của sản phẩm Giày sục nam chất liệu nhựa mềm nhiều màu da / l',
+            intent: 'product_catalog',
+            expectedCount: 1,
+            expectedProductId: 'product-4',
+        },
+        {
+            message:
+                'Giày sục nam chất liệu nhựa mềm nhiều màu da / l giá bao nhiêu?',
+            intent: 'product_overview',
+            expectedCount: 1,
+            expectedProductId: 'product-4',
+        },
+        {
+            message: 'giá của sản phẩm Giày sục xanh ngọc da / l',
+            intent: 'product_catalog',
+            expectedCount: 0,
+        },
+        {
+            message:
+                'Liệt kê các sản phẩm có giá tương tự Giày sục nam chất liệu nhựa mềm nhiều màu',
+            intent: 'product_catalog',
+            expectedCount: 6,
+        },
+        {
+            message:
+                'Còn thông tin Quần dài nam dáng suông phối lớp màu đen thì sao?',
+            intent: 'product_detail',
+            previousProduct: true,
+            expectedCount: 1,
+        },
+        {
+            message: 'Thông tin SKU SHOP-1?',
+            intent: 'product_detail',
+            expectedCount: 1,
+            expectedVariant: 'variant-1',
+        },
+        {
+            message: 'Cho tôi thông tin về Áo khoác cam',
+            intent: 'product_detail',
+            expectedCount: 0,
+        },
+        {
+            message: 'Thông tin Quần dài nam dáng suông phối lớp màu đen',
+            intent: 'product_detail',
+            duplicateName: true,
+            expectedCount: 0,
+        },
+        {
+            message: 'Liệt kê các sản phẩm đang có của shop',
+            intent: 'product_catalog',
+            expectedCount: 6,
+        },
+    ])(
+        'scopes "$message" to $expectedCount catalog cards',
+        async ({
+            message,
+            intent,
+            previousProduct,
+            expectedCount,
+            expectedProductId,
+            expectedVariant,
+            duplicateName,
+        }) => {
+            const request = {
+                message,
+                range: '30d' as const,
+                interactionMode: 'shop_data' as const,
+            };
+            // Mô phỏng planner đã nối nhầm sản phẩm cũ để kiểm tra tên trong câu gốc vẫn được ưu tiên.
+            if (previousProduct) {
+                mockRepository.findMessagesByConversation.mockResolvedValue([
+                    {
+                        role: 'assistant',
+                        content: 'Áo thể thao đứng đầu.',
+                        metadata: {
+                            interactionMode: 'shop_data',
+                            modeSessionId: 'mode-session-1',
+                            insights: [
+                                {
+                                    type: 'PRODUCT_PERFORMANCE',
+                                    productId: 'product-2',
+                                    name: 'Áo thể thao',
+                                },
+                            ],
                         },
-                    ],
-                },
-            ],
-            totalCount: 1,
-            hasMore: false,
-        });
+                    },
+                ]);
+            }
+            const preparedChat = await prepareChat(request);
+            mockUnderstanding.understand.mockResolvedValue({
+                status: 'READY',
+                contextRelation: previousProduct ? 'FOLLOW_UP' : 'NEW_TOPIC',
+                tasks: [
+                    {
+                        requestType: 'READ_QUERY',
+                        domain: 'seller-products-inventory',
+                        resolvedQuestion: request.message,
+                        shopDataIntent: intent,
+                    },
+                ],
+                clarificationQuestion: null,
+                failureReason: null,
+            });
+            mockDashboard.getOverview.mockResolvedValue({
+                generatedAt: '2026-10-05T00:00:00.000Z',
+                timezone: 'Asia/Ho_Chi_Minh',
+                range: '30d',
+                kpis: { pendingReturns: 0 },
+                orderStatusCounts: [],
+                latestOrders: [],
+                recentReturnOrders: [],
+                recentReturnOrdersHasMore: false,
+                topProducts: [],
+                revenueTrend: [],
+            });
+            const productName = 'Quần dài nam dáng suông phối lớp màu đen';
+            const item: SellerCopilotProductCatalogItemInsight = {
+                productId: 'product-1',
+                isShopLinked: true,
+                name: productName,
+                description: null,
+                thumbnailUrl: 'https://cdn.example.test/pants.jpg',
+                status: 'ACTIVE',
+                totalSold: 4,
+                availableTotal: 7,
+                variantCount: 2,
+                hasMoreVariants: false,
+                variants: [
+                    {
+                        variantId: 'variant-1',
+                        name: 'Size M',
+                        sku: 'SKU-1',
+                        sellerSku: 'SHOP-1',
+                        price: 680000,
+                        originalPrice: null,
+                        available: 2,
+                        reserved: 0,
+                        quantitySold: 1,
+                        lowStockThreshold: 5,
+                        options: [{ name: 'Size', value: 'M' }],
+                        thumbnailUrl: null,
+                    },
+                    {
+                        variantId: 'variant-2',
+                        name: 'Size L',
+                        sku: 'SKU-2',
+                        sellerSku: 'SHOP-2',
+                        price: 700000,
+                        originalPrice: null,
+                        available: 5,
+                        reserved: 0,
+                        quantitySold: 3,
+                        lowStockThreshold: 5,
+                        options: [{ name: 'Size', value: 'L' }],
+                        thumbnailUrl: null,
+                    },
+                ],
+            };
+            const items = [
+                item,
+                ...[
+                    'Áo thể thao',
+                    'Áo KIRKLAND',
+                    'Giày sục nam chất liệu nhựa mềm nhiều màu',
+                    'Quần short',
+                    'Dép đen',
+                ].map((name, index) => ({
+                    ...item,
+                    productId: `product-${index + 2}`,
+                    name: duplicateName && index === 0 ? productName : name,
+                    variants:
+                        index === 2
+                            ? [
+                                  {
+                                      ...item.variants[1]!,
+                                      variantId: 'shoe-variant-da-l',
+                                      sku: 'SHOE-DA-L',
+                                      sellerSku: null,
+                                      name: 'Màu: da · Size: l',
+                                      options: [
+                                          { name: 'Màu', value: 'da' },
+                                          { name: 'Size', value: 'l' },
+                                      ],
+                                      price: 1800,
+                                  },
+                              ]
+                            : [],
+                })),
+            ];
+            mockInventoryAgent.getProductCatalog.mockResolvedValue({
+                items,
+                totalCount: items.length,
+                hasMore: false,
+            });
 
-        for await (const _event of target.execute(preparedChat, request)) {
-            // Đọc hết stream để kiểm chứng cả lookup lẫn việc đưa kết quả vào câu trả lời.
-        }
+            const events: SellerCopilotEvent[] = [];
+            for await (const event of target.execute(preparedChat, request)) {
+                events.push(event);
+            }
 
-        expect(mockInventoryAgent.getProductCatalog).toHaveBeenCalledWith(
-            'shop-1',
-            'owner-1',
-        );
-        expect(mockInventoryAgent.searchProducts).not.toHaveBeenCalled();
-        expect(mockUnderstanding.understand).toHaveBeenCalledWith(
-            expect.objectContaining({ interactionMode: 'shop_data' }),
-        );
-        expect(mockKnowledgeRetrieval.retrieve).not.toHaveBeenCalled();
-        expect(mockAnswer.stream).toHaveBeenCalledWith(
-            expect.objectContaining({
-                contextData: expect.stringContaining('productCatalog'),
-            }),
-        );
-    });
+            expect(mockInventoryAgent.getProductCatalog).toHaveBeenCalledWith(
+                'shop-1',
+                'owner-1',
+            );
+            expect(mockInventoryAgent.searchProducts).not.toHaveBeenCalled();
+            expect(mockKnowledgeRetrieval.retrieve).not.toHaveBeenCalled();
+            const cards = events
+                .flatMap((event) =>
+                    event.type === 'insight' ? event.items : [],
+                )
+                .find((insight) => insight.type === 'PRODUCT_CATALOG');
+            // Nếu tên thiếu hoặc trùng, phải hỏi lại mà không gọi model hay phát card ngoài phạm vi.
+            if (expectedCount === 0) {
+                expect(mockAnswer.stream).not.toHaveBeenCalled();
+                expect(cards).toBeUndefined();
+                expect(events).toContainEqual({
+                    type: 'token',
+                    text: expect.stringContaining('tên đầy đủ hoặc mã SKU'),
+                });
+                return;
+            }
+
+            expect(mockAnswer.stream).toHaveBeenCalledWith(
+                expect.objectContaining({ question: message }),
+            );
+            const contextData = JSON.parse(
+                mockAnswer.stream.mock.calls[0][0].contextData,
+            );
+            const expectedItems =
+                expectedCount === 1
+                    ? items.filter(
+                          ({ productId }) =>
+                              productId ===
+                              (expectedProductId ?? item.productId),
+                      )
+                    : items;
+            expect(contextData.productCatalog.items).toEqual(
+                expectedVariant
+                    ? [{ ...item, variants: [item.variants[0]] }]
+                    : expectedItems,
+            );
+            expect(cards).toMatchObject({
+                totalCount: expectedCount,
+                hasMore: false,
+                items: expectedItems.map(({ productId, name, variants }) => ({
+                    productId,
+                    name,
+                    variants: (expectedVariant
+                        ? variants.filter(
+                              ({ variantId }) => variantId === expectedVariant,
+                          )
+                        : variants
+                    ).map(({ variantId }) =>
+                        expect.objectContaining({ variantId }),
+                    ),
+                })),
+            });
+        },
+    );
 
     // Câu hỏi đơn hoàn trả chỉ nhận domain seller-orders; dù model đề nghị profile, backend không phát sai card hồ sơ.
     it('renders return order details with product snapshots and excludes the unrelated profile card', async () => {
