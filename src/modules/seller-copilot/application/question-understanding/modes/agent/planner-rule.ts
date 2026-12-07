@@ -7,9 +7,9 @@ export const AGENT_LOW_STOCK_PRESET_PATTERN =
 export const AGENT_RELATIVE_STOCK_PATTERN =
     /^@ton-kho (?:tang(?: them)?|giam(?: bot)?) \d+ sku [a-z\d][a-z\d_-]*[.!?]*$/u;
 
-// Lệnh đặt tồn tường minh phải có đúng một SKU và một số đích ở cuối câu.
+// Lệnh đặt tồn có một SKU và một số đích; “từ N” tùy chọn là tồn gốc để preview đối chiếu.
 export const AGENT_SET_STOCK_BY_SKU_PATTERN =
-    /^@ton-kho doi sku [a-z\d][a-z\d_-]* (?:len|ve|thanh|xuong|bang) \d+[.!?]*$/u;
+    /^@ton-kho (?:doi|tang|giam|dat|chinh|cap nhat) (?:ton(?: kho| kha dung)? )?(?:san pham )?sku [a-z\d][a-z\d_-]* (?:tu \d+ )?(?:len|ve|thanh|xuong|bang) \d+[.!?]*$/u;
 
 // Yêu cầu đặt tồn có SKU nhưng thiếu lượng đích có thể hỏi lại ngay, không gọi Product Service.
 export const AGENT_STOCK_WITHOUT_QUANTITY_PATTERN =

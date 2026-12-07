@@ -902,7 +902,9 @@ function detectAgentAction(
         // Có @tồn-kho thì động từ thay đổi luôn đi vào luồng chỉnh một target;
         // sau khi chọn biến thể, “lên N” cũng là target rõ dù không lặp động từ.
         // Chỉ câu không có động từ hoặc mức đích mới được hiểu là rà toàn bộ hàng sắp hết.
-        return /(?:tang|giam|dat|cap\s+nhat|chinh)(?=\s)/u.test(normalized) ||
+        return /(?:^|\s)(?:tang|giam|dat|cap\s+nhat|chinh|doi)(?=\s)/u.test(
+            normalized,
+        ) ||
             /(?:^|\s)(?:len|ve|thanh|xuong|bang)\s*\d+\s*[.!?]*$/u.test(
                 normalized,
             )

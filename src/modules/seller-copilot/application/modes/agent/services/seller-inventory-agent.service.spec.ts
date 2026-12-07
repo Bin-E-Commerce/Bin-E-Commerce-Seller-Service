@@ -87,6 +87,92 @@ describe('SellerInventoryAgentService', () => {
         });
     });
 
+    // Hai lệnh trong chat có cùng mức gốc và đích; truy vấn chỉ chứa SKU để Product Service tìm đúng biến thể.
+    it.each(['tăng', 'đổi'])(
+        'should preview the stock change from 5 to 10 with “%s”',
+        async (verb) => {
+            // Arrange
+            const sku = 'BIN-9FA7AC87-BD91185A6B6D';
+            client.search.mockResolvedValue([
+                { ...candidate, sku, available: 5 },
+            ]);
+
+            // Act
+            const result = await target.prepare({
+                ownerUserId: 'owner-1',
+                shopId: 'shop-1',
+                conversationId: 'conversation-1',
+                message: `@tồn-kho ${verb} tồn kho sản phẩm SKU ${sku} từ 5 thành 10`,
+            });
+
+            // Assert
+            expect(client.search).toHaveBeenCalledWith('shop-1', sku);
+            expect(result).toMatchObject({
+                kind: 'proposal',
+                payload: {
+                    variantId: 'variant-1',
+                    expectedAvailable: 5,
+                    nextAvailable: 10,
+                },
+            });
+            expect(repository.createActionProposal).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    // Tồn gốc seller vừa nêu có thể đã thay đổi; trả số hiện tại mà không lưu preview dựa trên trạng thái cũ.
+    it('should report a stale starting quantity instead of saving a proposal', async () => {
+        // Arrange / Act
+        const result = await target.prepare({
+            ownerUserId: 'owner-1',
+            shopId: 'shop-1',
+            conversationId: 'conversation-1',
+            message: '@tồn-kho đổi tồn kho SKU BG-26-RED-M từ 5 thành 10',
+        });
+
+        // Assert
+        expect(client.search).toHaveBeenCalledWith('shop-1', 'BG-26-RED-M');
+        expect(result).toMatchObject({
+            kind: 'clarification',
+            message: expect.stringContaining('là 8, khác mức 5'),
+        });
+        expect(repository.createActionProposal).not.toHaveBeenCalled();
+    });
+
+    // Đề xuất ghi không được dùng SKU gần giống khi Product Service chỉ trả một kết quả tìm gần đúng.
+    it('should reject a sole search result with a different SKU', async () => {
+        // Arrange / Act
+        const result = await target.prepare({
+            ownerUserId: 'owner-1',
+            shopId: 'shop-1',
+            conversationId: 'conversation-1',
+            message: '@tồn-kho đổi tồn kho SKU BG-26-RED từ 8 thành 10',
+        });
+
+        // Assert
+        expect(client.search).toHaveBeenCalledWith('shop-1', 'BG-26-RED');
+        expect(result.kind).toBe('clarification');
+        expect(repository.createActionProposal).not.toHaveBeenCalled();
+    });
+
+    // Tồn gốc âm/lẻ và mức đích không hợp lệ phải bị từ chối trước lookup, kể cả khi câu có từ “tăng thêm”.
+    it.each(['từ -5 thành 10', 'từ 5,5 thành 10', 'từ 5 thành -10'])(
+        'should reject an invalid stock transition %s',
+        async (transition) => {
+            // Arrange / Act
+            const result = await target.prepare({
+                ownerUserId: 'owner-1',
+                shopId: 'shop-1',
+                conversationId: 'conversation-1',
+                message: `@tồn-kho tăng thêm 2 SKU BG-26-RED-M ${transition}`,
+            });
+
+            // Assert
+            expect(result.kind).toBe('clarification');
+            expect(client.search).not.toHaveBeenCalled();
+            expect(repository.createActionProposal).not.toHaveBeenCalled();
+        },
+    );
+
     // Chọn một biến thể rồi nói “lên N” phải giữ SKU, bỏ tồn cũ khỏi query và chỉ đặt đúng target đó.
     it('sets the requested target stock for a selected SKU without searching its old stock value', async () => {
         const result = await target.prepare({

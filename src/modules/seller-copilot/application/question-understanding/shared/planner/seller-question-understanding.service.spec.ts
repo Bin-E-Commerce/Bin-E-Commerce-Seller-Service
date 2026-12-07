@@ -152,30 +152,35 @@ describe('SellerQuestionUnderstandingService', () => {
         },
     );
 
-    // Lệnh đổi tồn có đủ SKU và số đích đi thẳng tới bước xem trước, giữ nguyên câu gốc.
-    it('should route an explicit stock target by SKU without asking the model', async () => {
-        // Arrange
-        const question = '@tồn-kho đổi SKU BIN-9FA7AC87-5CB9039E34DC lên 50';
+    // Lệnh có đúng một SKU và mức đích giữ nguyên câu gốc, kể cả khi có tồn gốc để đối chiếu trong preview.
+    it.each([
+        '@tồn-kho đổi SKU BIN-9FA7AC87-5CB9039E34DC lên 50',
+        '@tồn-kho tăng tồn kho sản phẩm SKU BIN-9FA7AC87-BD91185A6B6D từ 5 thành 10',
+        '@tồn-kho đổi tồn kho sản phẩm SKU BIN-9FA7AC87-BD91185A6B6D từ 5 thành 10',
+    ])(
+        'should route stock command %j without asking the model',
+        async (question) => {
+            // Arrange
+            // Act
+            const result = await target.understand({
+                question,
+                interactionMode: 'agent',
+            });
 
-        // Act
-        const result = await target.understand({
-            question,
-            interactionMode: 'agent',
-        });
-
-        // Assert
-        expect(result).toMatchObject({
-            status: 'READY',
-            tasks: [
-                {
-                    requestType: 'CHANGE_REQUEST',
-                    domain: 'seller-products-inventory',
-                    resolvedQuestion: question,
-                },
-            ],
-        });
-        expect(mockPlanner.classify).not.toHaveBeenCalled();
-    });
+            // Assert
+            expect(result).toMatchObject({
+                status: 'READY',
+                tasks: [
+                    {
+                        requestType: 'CHANGE_REQUEST',
+                        domain: 'seller-products-inventory',
+                        resolvedQuestion: question,
+                    },
+                ],
+            });
+            expect(mockPlanner.classify).not.toHaveBeenCalled();
+        },
+    );
 
     // Cùng câu ở mode chỉ đọc hoặc khi ghép với lệnh khác phải đi qua phân loại thông thường để giữ đầy đủ ý định.
     it.each([

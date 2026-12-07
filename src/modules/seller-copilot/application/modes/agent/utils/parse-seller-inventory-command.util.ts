@@ -7,6 +7,7 @@ const INVENTORY_UNIT_SUFFIX =
 
 // Chuẩn hóa phần cuối câu rồi xác định phép đặt hoặc cộng/trừ số nguyên trước khi tách tên/SKU.
 // Mức đích tuyệt đối được ưu tiên để “tăng ... lên N” không bị hiểu thành cộng thêm N.
+// Với “từ N thành M”, giữ N để đối chiếu tồn hiện tại và dùng M làm mức đích.
 // Giữ vị trí trong câu gốc để bỏ đúng lượng cần đổi và giữ số thuộc SKU hoặc tên biến thể.
 export function parseSellerInventoryCommand(
     message: string,
@@ -32,6 +33,23 @@ export function parseSellerInventoryCommand(
     const targetMatch = commandText.match(
         /(?:^|\s)(?:len|ve|thanh|xuong|bang)\s*(\d+)(?![\d.,])\s*[.!?]*$/iu,
     );
+    // Tồn gốc là điều kiện của mức đích, chỉ nhận khi đứng sát cụm “thành/lên/xuống N” ở cuối lệnh.
+    // Đọc cả token để từ chối số âm và số lẻ, thay vì nhặt nhầm một phần của số.
+    const expectedMatch = commandText.match(
+        /(?:^|\s)tu\s+(\S+)(?:\s+(?:san pham|sp|don vi|dv|cai|chiec|mon(?: hang)?))?\s+(?:len|ve|thanh|xuong|bang)\s*\S*$/u,
+    );
+    const expectedAvailable = expectedMatch
+        ? Number(expectedMatch[1])
+        : undefined;
+    if (
+        expectedMatch &&
+        (!targetMatch ||
+            !/^\d+$/u.test(expectedMatch[1] ?? '') ||
+            !Number.isSafeInteger(expectedAvailable) ||
+            (expectedAvailable ?? 0) > 2_147_483_647)
+    ) {
+        return null;
+    }
     const increaseToMatch = commandText.match(
         /(?:^|\s)tang\s+.*?\s+len\s*(\d+)(?![\d.,])\s*[.!?]*$/iu,
     );
@@ -57,15 +75,29 @@ export function parseSellerInventoryCommand(
                 : null;
     if (!operation || !operationMatch) return null;
 
-    // Chỉ xóa token số lượng đã bắt khỏi câu gốc; số trong SKU/tên sản phẩm vẫn còn để tìm đúng biến thể.
+    // Tách riêng mã được gắn nhãn SKU để lookup không phải ghép mã với tên hay số lượng.
+    // Chữ thường theo sau “SKU” có thể là đại từ/từ mô tả, nên chỉ coi là mã khi có dấu hiệu định danh.
+    const skuTokens = Array.from(
+        commandSource.matchAll(
+            /\bSKU(?:\s*[:#]\s*|\s+)["“`]?(?<code>[A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*)(?![\p{L}\p{N}._/-])/giu,
+        ),
+        (match) => match.groups?.code ?? '',
+    ).filter((token) => /[0-9._/-]/u.test(token) || /^[A-Z]{2,}$/u.test(token));
+    const skuByKey = new Map(skuTokens.map((sku) => [sku.toLowerCase(), sku]));
+    if (skuByKey.size > 1) return null;
+    const [sku] = skuByKey.values();
+
+    // Bỏ toàn bộ cụm “từ N thành M” khi có tồn gốc; trường hợp khác chỉ bỏ số lượng đã khớp.
     const quantityIndex = operationMatch.index ?? -1;
     const quantityToken = operationMatch[1] ?? '';
     const quantityStart =
         quantityIndex + operationMatch[0].lastIndexOf(quantityToken);
     const withoutQuantity =
-        quantityStart >= 0
-            ? `${commandSource.slice(0, quantityStart)} ${commandSource.slice(quantityStart + quantityToken.length)}`
-            : commandSource;
+        expectedMatch?.index !== undefined
+            ? commandSource.slice(0, expectedMatch.index)
+            : quantityStart >= 0
+              ? `${commandSource.slice(0, quantityStart)} ${commandSource.slice(quantityStart + quantityToken.length)}`
+              : commandSource;
     const commandWords = new Set([
         'tồn',
         'kho',
@@ -124,5 +156,5 @@ export function parseSellerInventoryCommand(
         .join(' ')
         .trim();
 
-    return { productQuery, operation, quantity };
+    return { productQuery, sku, operation, quantity, expectedAvailable };
 }

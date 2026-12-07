@@ -2,8 +2,10 @@
 // Target này chỉ được tạo từ metadata assistant thuộc đúng mode session, không nhận trực tiếp từ request browser.
 export interface SellerInventoryCommand {
     productQuery: string;
+    sku?: string;
     operation: 'set' | 'increase' | 'decrease';
     quantity: number;
+    expectedAvailable?: number;
 }
 
 export interface SellerInventoryTargetReference {

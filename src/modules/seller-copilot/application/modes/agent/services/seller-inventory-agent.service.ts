@@ -40,7 +40,7 @@ export class SellerInventoryAgentService {
     }
 
     // Đọc rõ phép toán và đối tượng trước khi gọi Product Service; nếu thiếu một trong hai thì hỏi lại, không phỏng đoán.
-    // Candidate chỉ được tự chọn khi SKU/variant xác định duy nhất; sau đó kiểm tra số âm/overflow trước khi tạo proposal.
+    // Candidate chỉ được tự chọn khi SKU/variant xác định duy nhất; đối chiếu tồn gốc, số âm và overflow trước khi tạo proposal.
     // Proposal lưu expected stock và hết hạn sau 10 phút; method này tuyệt đối không gọi API ghi tồn.
     async prepare(input: {
         ownerUserId: string;
@@ -67,7 +67,7 @@ export class SellerInventoryAgentService {
             };
         }
         // Đại từ chỉ được dùng khi caller đã nối target từ insight trong đúng phiên; nếu không phải nêu tên/SKU.
-        if (!command.productQuery && !input.target) {
+        if (!command.productQuery && !command.sku && !input.target) {
             return {
                 kind: 'clarification',
                 message:
@@ -75,10 +75,12 @@ export class SellerInventoryAgentService {
             };
         }
 
-        // Target theo ngữ cảnh tìm bằng SKU rồi đối chiếu cả hai ID; không chọn một kết quả fuzzy khác nếu SKU lệch.
-        const searchQuery = input.target
-            ? input.target.sellerSku || input.target.sku
-            : command.productQuery;
+        // Dùng đúng mã seller vừa nhập; nếu câu chỉ có đại từ, dùng mã của insight đã xác minh theo phiên.
+        const searchQuery =
+            command.sku ??
+            (input.target
+                ? input.target.sellerSku || input.target.sku
+                : command.productQuery);
         if (!searchQuery.trim()) {
             return {
                 kind: 'clarification',
@@ -86,14 +88,28 @@ export class SellerInventoryAgentService {
                     'Biến thể vừa nhắc tới chưa có SKU để xác minh. Bạn gửi giúp mình SKU của sản phẩm nhé.',
             };
         }
-        const matches = await this.searchProducts(input.shopId, searchQuery);
+        const results = await this.searchProducts(input.shopId, searchQuery);
+        const skuKey = command.sku?.toLowerCase();
+        // Endpoint cũng tìm gần đúng theo chữ; SKU tường minh phải khớp toàn bộ, kể cả khi endpoint chỉ trả một dòng.
+        const matches = skuKey
+            ? results.filter(
+                  ({ sku, sellerSku }) =>
+                      sku.toLowerCase() === skuKey ||
+                      sellerSku?.toLowerCase() === skuKey,
+              )
+            : results;
+        // Khi kế thừa đối tượng từ insight, đối chiếu cả productId và variantId để không đổi đối tượng giữa hai lượt.
         const candidate = input.target
             ? (matches.find(
                   (item) =>
                       item.productId === input.target?.productId &&
                       item.variantId === input.target?.variantId,
               ) ?? null)
-            : selectCandidate(matches, input.message);
+            : skuKey
+              ? matches.length === 1
+                  ? (matches[0] ?? null)
+                  : null
+              : selectCandidate(matches, input.message);
         if (!candidate) {
             return {
                 kind: 'clarification',
@@ -110,6 +126,17 @@ export class SellerInventoryAgentService {
                                 '\n',
                             )}\nBạn chọn đúng biến thể hoặc gửi SKU giúp mình nhé.`
                       : 'Mình chưa tìm thấy sản phẩm phù hợp trong shop. Bạn kiểm tra tên sản phẩm hoặc gửi SKU nhé.',
+            };
+        }
+
+        // “Từ N thành M” chỉ hợp lệ nếu N còn đúng ở thời điểm lập preview. Confirm sẽ kiểm tra lại snapshot lần nữa.
+        if (
+            command.expectedAvailable !== undefined &&
+            candidate.available !== command.expectedAvailable
+        ) {
+            return {
+                kind: 'clarification',
+                message: `Tồn khả dụng hiện tại của SKU ${candidate.sku} là ${candidate.available}, khác mức ${command.expectedAvailable} bạn nhập. Bạn kiểm tra lại và gửi mức tồn muốn đặt nhé.`,
             };
         }
 
