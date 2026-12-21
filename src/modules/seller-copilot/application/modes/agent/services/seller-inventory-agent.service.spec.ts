@@ -2,6 +2,7 @@
 import type { SellerInventoryAgentClient } from '@/modules/seller-copilot/application/modes/agent/clients/seller-inventory-agent.client';
 import type { SellerCopilotRepositoryPort } from '@/modules/seller-copilot/application/conversation/ports/seller-copilot-repository.port';
 import { SellerInventoryAgentService } from '@/modules/seller-copilot/application/modes/agent/services/seller-inventory-agent.service';
+import { resolveTrailingInventoryPreview } from '@/modules/seller-copilot/application/modes/agent/utils/parse-seller-inventory-command.util';
 
 describe('SellerInventoryAgentService', () => {
     const candidate = {
@@ -36,6 +37,129 @@ describe('SellerInventoryAgentService', () => {
         );
     });
 
+    // Cụm chờ xác nhận và vị trí đặt SKU không làm mất số đích, số tăng hoặc ý muốn đặt tồn 0.
+    it.each([
+        ['Đặt tồn SKU BG-26-RED-M thành 15 sản phẩm, cho xem trước.', 15],
+        ['Tăng SKU BG-26-RED-M thêm 1.', 9],
+        ['Trừ đi 2 của SKU BG-26-RED-M.', 6],
+        ['Đặt tồn của SKU BG-26-RED-M về 10, để tôi xác nhận sau.', 10],
+        ['Cho xem trước mức 0 của SKU BG-26-RED-M, chưa cập nhật.', 0],
+        ['Cập nhật SKU BG-26-RED-M về 3 theo xác nhận của tôi.', 3],
+    ])(
+        'previews the requested quantity for %s',
+        async (message, nextAvailable) => {
+            // Arrange
+            const input = {
+                ownerUserId: 'owner-1',
+                shopId: 'shop-1',
+                conversationId: 'conversation-1',
+                message,
+            };
+
+            // Act
+            const result = await target.prepare(input);
+
+            // Assert
+            expect(client.search).toHaveBeenCalledWith('shop-1', candidate.sku);
+            expect(result).toMatchObject({
+                kind: 'proposal',
+                payload: {
+                    variantId: candidate.variantId,
+                    expectedAvailable: 8,
+                    nextAvailable,
+                },
+            });
+            expect(repository.createActionProposal).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    // Tên phân loại đứng trước hoặc sau tên mặt hàng vẫn khóa cùng một biến thể thật.
+    it.each([
+        'Đặt tồn khả dụng cho phân loại M của Áo BinGPT 2026 thành 12.',
+        'Cho xem trước với sản phẩm Áo BinGPT 2026, biến thể M, đặt tồn thành 12 chiếc.',
+    ])(
+        'uses the product name and variant independently for %s',
+        async (message) => {
+            // Arrange
+            client.search.mockResolvedValue([
+                { ...candidate, variantName: 'M' },
+            ]);
+
+            // Act
+            const result = await target.prepare({
+                ownerUserId: 'owner-1',
+                shopId: 'shop-1',
+                conversationId: 'conversation-1',
+                message,
+            });
+
+            // Assert
+            expect(client.search).toHaveBeenCalledWith(
+                'shop-1',
+                candidate.productName,
+            );
+            expect(result).toMatchObject({
+                kind: 'proposal',
+                payload: { variantId: candidate.variantId, nextAvailable: 12 },
+            });
+        },
+    );
+
+    // Tồn gốc trong câu có thêm “số không đúng” vẫn là điều kiện phải kiểm tra trước khi ghi đề xuất.
+    it('rejects a stale starting value even when the seller adds wording before the quantity', async () => {
+        // Arrange
+        const message = 'Giảm cho SKU BG-26-RED-M từ số không đúng 7 xuống 1.';
+
+        // Act
+        const result = await target.prepare({
+            ownerUserId: 'owner-1',
+            shopId: 'shop-1',
+            conversationId: 'conversation-1',
+            message,
+        });
+
+        // Assert
+        expect(result).toMatchObject({
+            kind: 'clarification',
+            message: expect.stringContaining('khác mức 7'),
+        });
+        expect(repository.createActionProposal).not.toHaveBeenCalled();
+    });
+
+    // Câu đọc kèm preview phải giữ SKU và mức đích của chính vế ghi; không đọc số ngày thành số tồn.
+    it.each([
+        [
+            'Cho xem doanh thu 7 ngày, đồng thời xem trước đặt tồn SKU BG-26-RED-M thành 12.',
+            12,
+        ],
+        ['Đếm đơn hủy 30 ngày và tạo preview đặt tồn SKU BG-26-RED-M về 8.', 8],
+        [
+            'Cho tôi số sản phẩm còn hàng rồi đặt tồn SKU BG-26-RED-M thành 14 bằng preview.',
+            14,
+        ],
+    ])(
+        'keeps the inventory clause separate for %s',
+        async (question, nextAvailable) => {
+            // Arrange
+            const message = resolveTrailingInventoryPreview(question) ?? '';
+
+            // Act
+            const result = await target.prepare({
+                ownerUserId: 'owner-1',
+                shopId: 'shop-1',
+                conversationId: 'conversation-1',
+                message,
+            });
+
+            // Assert
+            expect(client.search).toHaveBeenCalledWith('shop-1', candidate.sku);
+            expect(result).toMatchObject({
+                kind: 'proposal',
+                payload: { nextAvailable },
+            });
+        },
+    );
+
     // Câu đặt số tồn giữ SKU có số trong truy vấn, nhưng chỉ dùng số sau “thành” làm số lượng mới.
     it('creates a set proposal without stripping digits from the SKU', async () => {
         const result = await target.prepare({
@@ -54,6 +178,114 @@ describe('SellerInventoryAgentService', () => {
             payload: {
                 expectedAvailable: 8,
                 nextAvailable: 15,
+            },
+        });
+        expect(repository.createActionProposal).toHaveBeenCalledTimes(1);
+    });
+
+    // Lượng đích ở đầu câu được tách khỏi tên có số; biến thể yêu cầu phải khớp ngay cả khi tìm kiếm trả đúng một kết quả.
+    it.each(['S', 'L'])(
+        'requires an exact named variant for a leading target quantity (%s)',
+        async (size) => {
+            // Arrange
+            client.search.mockResolvedValue([
+                { ...candidate, variantName: 'Size S' },
+            ]);
+
+            // Act
+            const result = await target.prepare({
+                ownerUserId: 'owner-1',
+                shopId: 'shop-1',
+                conversationId: 'conversation-1',
+                message: `Tạo đề xuất đặt tồn khả dụng thành 20 cái cho sản phẩm Áo BinGPT 2026, phân loại size ${size}.`,
+            });
+
+            // Assert
+            expect(client.search).toHaveBeenCalledWith(
+                'shop-1',
+                'Áo BinGPT 2026',
+            );
+            expect(result).toMatchObject(
+                size === 'S'
+                    ? {
+                          kind: 'proposal',
+                          payload: {
+                              variantId: 'variant-1',
+                              nextAvailable: 20,
+                          },
+                      }
+                    : { kind: 'clarification' },
+            );
+            expect(repository.createActionProposal).toHaveBeenCalledTimes(
+                size === 'S' ? 1 : 0,
+            );
+        },
+    );
+
+    // Số âm, số lẻ hoặc vượt miền số nguyên đều phải dừng trước lookup và trước khi lưu preview.
+    it.each(['-1', '2,5', '2.5', '2147483648'])(
+        'rejects an invalid leading stock target (%s)',
+        async (quantity) => {
+            // Arrange
+            const message = `Đặt tồn khả dụng thành ${quantity} cái cho sản phẩm Áo BinGPT 2026, phân loại M.`;
+
+            // Act
+            const result = await target.prepare({
+                ownerUserId: 'owner-1',
+                shopId: 'shop-1',
+                conversationId: 'conversation-1',
+                message,
+            });
+
+            // Assert
+            expect(result.kind).toBe('clarification');
+            expect(client.search).not.toHaveBeenCalled();
+            expect(repository.createActionProposal).not.toHaveBeenCalled();
+        },
+    );
+
+    // Kết quả gần đúng cùng tên biến thể không được thay cho sản phẩm đã nêu.
+    it('rejects a fuzzy product hit even if its variant name exactly matches', async () => {
+        // Arrange
+        client.search.mockResolvedValue([
+            { ...candidate, productName: 'Áo BinGPT 2025', variantName: 'M' },
+        ]);
+
+        // Act
+        const result = await target.prepare({
+            ownerUserId: 'owner-1',
+            shopId: 'shop-1',
+            conversationId: 'conversation-1',
+            message:
+                'Đặt tồn khả dụng thành 0 cái cho sản phẩm Áo BinGPT 2026, phân loại M.',
+        });
+
+        // Assert
+        expect(result.kind).toBe('clarification');
+        expect(repository.createActionProposal).not.toHaveBeenCalled();
+    });
+
+    // Mức tồn 0 hợp lệ; preview phải giữ nguyên số 0 nếu đúng sản phẩm và biến thể.
+    it('previews zero stock on the exact named target', async () => {
+        // Arrange
+        client.search.mockResolvedValue([{ ...candidate, variantName: 'M' }]);
+
+        // Act
+        const result = await target.prepare({
+            ownerUserId: 'owner-1',
+            shopId: 'shop-1',
+            conversationId: 'conversation-1',
+            message:
+                'Đặt tồn khả dụng thành 0 cái cho sản phẩm Áo BinGPT 2026, phân loại M.',
+        });
+
+        // Assert
+        expect(result).toMatchObject({
+            kind: 'proposal',
+            payload: {
+                variantId: 'variant-1',
+                expectedAvailable: 8,
+                nextAvailable: 0,
             },
         });
         expect(repository.createActionProposal).toHaveBeenCalledTimes(1);

@@ -11,6 +11,7 @@ import {
     messageContainsExactSellerVariant,
 } from '@/modules/seller-copilot/application/modes/agent/utils/match-seller-reference.util';
 import { parseSellerInventoryCommand } from '@/modules/seller-copilot/application/modes/agent/utils/parse-seller-inventory-command.util';
+import { normalizeSellerCommandText } from '@/modules/seller-copilot/application/modes/agent/utils/normalize-seller-command-text.util';
 
 const PROPOSAL_TTL_MS = 10 * 60 * 1000;
 
@@ -90,6 +91,7 @@ export class SellerInventoryAgentService {
         }
         const results = await this.searchProducts(input.shopId, searchQuery);
         const skuKey = command.sku?.toLowerCase();
+        const namedTarget = command.namedTarget;
         // Endpoint cũng tìm gần đúng theo chữ; SKU tường minh phải khớp toàn bộ, kể cả khi endpoint chỉ trả một dòng.
         const matches = skuKey
             ? results.filter(
@@ -97,7 +99,20 @@ export class SellerInventoryAgentService {
                       sku.toLowerCase() === skuKey ||
                       sellerSku?.toLowerCase() === skuKey,
               )
-            : results;
+            : namedTarget
+              ? results.filter(
+                    (item) =>
+                        normalizeSellerCommandText(item.productName.trim()) ===
+                            normalizeSellerCommandText(
+                                namedTarget.productName,
+                            ) &&
+                        (!namedTarget.variantName ||
+                            normalizeSellerCommandText(
+                                item.variantName.trim(),
+                            ).replace(/^size\s+/u, '') ===
+                                namedTarget.variantName),
+                )
+              : results;
         // Khi kế thừa đối tượng từ insight, đối chiếu cả productId và variantId để không đổi đối tượng giữa hai lượt.
         const candidate = input.target
             ? (matches.find(

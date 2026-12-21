@@ -12,7 +12,7 @@ describe('ConfirmSellerInventoryActionUseCase', () => {
         completeActionProposal: jest.Mock;
         reviseInventoryProposal: jest.Mock;
     };
-    let client: { setAvailable: jest.Mock };
+    let client: { setAvailable: jest.Mock; getCurrentActionState: jest.Mock };
     let target: ConfirmSellerInventoryActionUseCase;
     const proposal = {
         id: 'proposal-1',
@@ -51,6 +51,7 @@ describe('ConfirmSellerInventoryActionUseCase', () => {
                 available: 12,
                 reserved: 2,
             }),
+            getCurrentActionState: jest.fn(),
         };
         target = new ConfirmSellerInventoryActionUseCase(
             access as unknown as SellerCopilotAccessService,
@@ -107,6 +108,66 @@ describe('ConfirmSellerInventoryActionUseCase', () => {
 
         expect(client.setAvailable).not.toHaveBeenCalled();
         expect(repository.completeActionProposal).not.toHaveBeenCalled();
+    });
+
+    // Xác nhận lại sau khi mất phản hồi phải trả kết quả đã lưu và không gửi lệnh ghi lần nữa.
+    it('returns the saved success for a repeated confirmation', async () => {
+        // Arrange
+        repository.consumeActionProposal.mockResolvedValue({
+            ...proposal,
+            status: 'completed',
+            result: { message: 'Đã áp dụng tồn kho.', availableQuantity: 12 },
+        });
+
+        // Act
+        const result = await target.confirm({
+            ownerUserId: 'owner-1',
+            proposalId: 'proposal-1',
+            email: 'seller@example.test',
+            permissions: ['product:update'],
+        });
+
+        // Assert
+        expect(result).toEqual({
+            proposalId: 'proposal-1',
+            status: 'completed',
+            message: 'Đã áp dụng tồn kho.',
+            availableQuantity: 12,
+        });
+        expect(client.setAvailable).not.toHaveBeenCalled();
+        expect(repository.completeActionProposal).not.toHaveBeenCalled();
+    });
+
+    // Khi downstream có thể đã ghi nhưng mất phản hồi, kiểm tra tồn đích để hoàn tất proposal cũ.
+    it('reconciles a timed-out stock update with the current target', async () => {
+        // Arrange
+        client.setAvailable.mockRejectedValue(new Error('timeout'));
+        client.getCurrentActionState.mockResolvedValue({
+            productId: 'product-1',
+            variant: { variantId: 'variant-1', available: 12 },
+        });
+
+        // Act
+        const result = await target.confirm({
+            ownerUserId: 'owner-1',
+            proposalId: 'proposal-1',
+            email: 'seller@example.test',
+            permissions: ['product:update'],
+        });
+
+        // Assert
+        expect(result).toMatchObject({
+            proposalId: 'proposal-1',
+            status: 'completed',
+            availableQuantity: 12,
+        });
+        expect(client.setAvailable).toHaveBeenCalledTimes(1);
+        expect(repository.completeActionProposal).toHaveBeenCalledWith(
+            { ownerUserId: 'owner-1', shopId: 'shop-1' },
+            'proposal-1',
+            'completed',
+            expect.objectContaining({ availableQuantity: 12 }),
+        );
     });
 
     // Direct SKU proposals không mang LOW_STOCK reason nhưng vẫn phải cho seller sửa mức tồn trước khi xác nhận.

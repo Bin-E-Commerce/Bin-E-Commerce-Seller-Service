@@ -6,6 +6,7 @@ export interface SellerInventoryCommand {
     operation: 'set' | 'increase' | 'decrease';
     quantity: number;
     expectedAvailable?: number;
+    namedTarget?: { productName: string; variantName?: string };
 }
 
 export interface SellerInventoryTargetReference {
