@@ -14,7 +14,10 @@ import { OrderDashboardClient } from '@/modules/seller-dashboard/application/cli
 import { SellerDashboardService } from '@/modules/seller-dashboard/application/services/seller-dashboard.service';
 import { AuthUserClient } from '@/modules/shop-profile/application/clients/auth-user.client';
 import { SellerInventoryAgentService } from '@/modules/seller-copilot/application/modes/agent/services/seller-inventory-agent.service';
-import { resolveSellerCopilotRange } from '@/modules/seller-copilot/application/conversation/utils/resolve-seller-copilot-range.util';
+import {
+    resolveSellerCopilotExplicitRange,
+    resolveSellerCopilotRange,
+} from '@/modules/seller-copilot/application/conversation/utils/resolve-seller-copilot-range.util';
 import type { SellerCopilotTaskRouting } from '@/modules/seller-copilot/application/answer/shared/utils/route-seller-copilot-tasks.util';
 import { selectSellerCopilotEvidence } from '@/modules/seller-copilot/application/answer/shared/utils/seller-copilot-evidence.util';
 import { buildShopDataAnswerContext } from '@/modules/seller-copilot/application/answer/modes/shop-data/context/build-shop-data-context.util';
@@ -91,24 +94,60 @@ export class LoadSellerCopilotContextService {
         } = routing;
         const readsShopData =
             interactionMode === 'shop_data' || interactionMode === 'agent';
-        // Truy vấn theo kỳ tách khỏi hàng đợi và tổng trạng thái hiện tại để không đổi ý nghĩa của Dashboard.
-        const needsOrderPeriod = answerTasks.some(
-            (task) =>
-                task.shopDataIntent === 'order_total' ||
-                task.shopDataIntent === 'recent_orders',
+        // Kỳ do seller nêu hay được kế thừa khác với 30 ngày mặc định; chỉ hai trường hợp đầu cần số trạng thái theo kỳ.
+        const orderTasks = answerTasks.filter(
+            (task) => task.domain === 'seller-orders',
         );
+        const orderQuestions = orderTasks
+            .map((task) => task.resolvedQuestion)
+            .join(' ');
+        const now = new Date();
+        const orderStatusInPeriod =
+            hasOrderQuestion &&
+            resolveSellerCopilotExplicitRange(
+                orderTasks.length === answerTasks.length ? request.message : '',
+                orderQuestions,
+                now,
+            ) !== undefined;
+        const needsOrderPeriod =
+            orderStatusInPeriod ||
+            answerTasks.some(
+                (task) =>
+                    task.shopDataIntent === 'order_total' ||
+                    task.shopDataIntent === 'recent_orders',
+            );
         const evidenceGroups: SellerKnowledgeSearchHit[][] = [];
         const contextData: Record<string, unknown> = {};
-        const dashboardRange = resolveSellerCopilotRange(
-            request.message,
-            request.range,
-            undefined,
-            answerTasks.map((task) => task.resolvedQuestion).join(' '),
+        // Một snapshot chỉ đại diện một kỳ. Đối chiếu từng tác vụ để tránh dùng mốc của doanh thu cho câu hỏi đơn hàng và ngược lại.
+        const taskRanges = new Set(
+            liveTasks
+                .map((task) =>
+                    resolveSellerCopilotExplicitRange(
+                        task.resolvedQuestion,
+                        '',
+                        now,
+                    ),
+                )
+                .filter((range) => range !== undefined),
         );
+        const multiplePeriods = taskRanges.size > 1 && !taskRanges.has(null);
+        const dashboardRange =
+            multiplePeriods || (liveTasks.length > 1 && taskRanges.has(null))
+                ? null
+                : resolveSellerCopilotRange(
+                      request.message,
+                      request.range,
+                      now,
+                      answerTasks
+                          .map((task) => task.resolvedQuestion)
+                          .join(' '),
+                  );
 
         // Tháng/năm không được hỗ trợ phải hỏi lại; dùng range mặc định ở đây sẽ tạo số đúng cho sai kỳ.
         if (readsShopData && liveTasks.length > 0 && dashboardRange === null) {
-            contextData.rangeClarification = true;
+            contextData.rangeClarification = multiplePeriods
+                ? 'multiple_periods'
+                : 'unsupported_period';
         }
 
         // Catalog chỉ cần cho danh sách/chi tiết/tồn kho; count và sản phẩm bán chạy lấy từ aggregate khác.
@@ -244,8 +283,7 @@ export class LoadSellerCopilotContextService {
                 // Không dựng danh sách giả nếu Product Service lỗi; ghi rõ nguồn thiếu để answer không khẳng định catalog đầy đủ.
                 contextData.unavailableSources = [
                     ...((contextData.unavailableSources as
-                        | string[]
-                        | undefined) ?? []),
+                        string[] | undefined) ?? []),
                     'Danh sách sản phẩm và phân loại',
                 ];
                 this.logUnavailableSource(
@@ -263,8 +301,7 @@ export class LoadSellerCopilotContextService {
             } else {
                 contextData.unavailableSources = [
                     ...((contextData.unavailableSources as
-                        | string[]
-                        | undefined) ?? []),
+                        string[] | undefined) ?? []),
                     'Hồ sơ tài khoản/shop',
                 ];
                 this.logUnavailableSource(
@@ -353,6 +390,7 @@ export class LoadSellerCopilotContextService {
                       }
                     : undefined,
                 productCatalog,
+                orderStatusInPeriod,
             );
             shopSnapshot = snapshot;
         }
@@ -380,8 +418,8 @@ export class LoadSellerCopilotContextService {
         const evidence = selectSellerCopilotEvidence(evidenceGroups);
         const hasContextData = Boolean(
             contextData.liveData ||
-                contextData.profile ||
-                contextData.productCatalog,
+            contextData.profile ||
+            contextData.productCatalog,
         );
         const hasContextPayload = Object.keys(contextData).length > 0;
         const hasUnansweredKnowledge =
@@ -390,6 +428,7 @@ export class LoadSellerCopilotContextService {
         return {
             contextData,
             dashboardRange,
+            orderStatusInPeriod,
             shopSnapshot,
             productCatalog,
             productDetailStatus,

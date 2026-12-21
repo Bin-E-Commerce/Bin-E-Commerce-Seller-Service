@@ -12,6 +12,7 @@ import type { SellerCopilotProductDetailStatus } from '@/modules/seller-copilot/
 export interface LoadedSellerCopilotContext {
     contextData: Record<string, unknown>;
     dashboardRange: SellerDashboardRange | null;
+    orderStatusInPeriod: boolean;
     shopSnapshot?: Awaited<ReturnType<SellerDashboardService['getOverview']>>;
     productCatalog?: SellerCopilotProductCatalogSnapshot;
     productDetailStatus?: SellerCopilotProductDetailStatus;

@@ -30,6 +30,7 @@ export function buildShopDataAnswerContext(
         products: SellerCopilotProductPresentation[];
     },
     productCatalog?: SellerCopilotProductCatalogSnapshot,
+    orderStatusInPeriod = false,
 ): Record<string, unknown> {
     const { revenue, orders, products } = requestedDomains;
 
@@ -44,7 +45,7 @@ export function buildShopDataAnswerContext(
                       snapshot.kpis.grossRevenueChangePercent,
               }
             : {}),
-        ...(orders
+        ...(orders && !orderStatusInPeriod
             ? {
                   orderCount: snapshot.kpis.orderCount,
                   orderCountPreviousPeriod:
@@ -100,20 +101,34 @@ export function buildShopDataAnswerContext(
     const asksForPeriodOrders = presentation?.tasks?.some(
         (task) => task.shopDataIntent === 'recent_orders',
     );
+    const statusPages = snapshot.orderPeriod?.byStatus;
     const orderContext = orders
         ? {
-              orderStatusCounts: snapshot.orderStatusCounts,
+              // Khi hỏi theo kỳ, chỉ gửi aggregate và trang đã lọc. Tổng toàn shop không làm bằng chứng cho một kỳ.
+              ...(orderStatusInPeriod
+                  ? {
+                        orderStatusCountsInPeriod: statusPages && {
+                            completed: statusPages.completed.totalCount,
+                            delivered: statusPages.delivered.totalCount,
+                            cancelled: statusPages.cancelled.totalCount,
+                        },
+                        ...(statusPages
+                            ? {}
+                            : { orderStatusPeriodUnavailable: true }),
+                    }
+                  : { orderStatusCounts: snapshot.orderStatusCounts }),
               ...(asksForPeriodTotal
                   ? { totalOrdersInPeriod: snapshot.orderPeriod?.totalCount }
                   : {}),
-              ...(orderPresentations.includes('returns')
+              ...(!orderStatusInPeriod && orderPresentations.includes('returns')
                   ? {
                         recentReturnOrders: snapshot.recentReturnOrders,
                         recentReturnOrdersHasMore:
                             snapshot.recentReturnOrdersHasMore,
                     }
                   : {}),
-              ...(orderPresentations.includes('actionable')
+              ...(!orderStatusInPeriod &&
+              orderPresentations.includes('actionable')
                   ? {
                         actionableOrders: snapshot.actionableOrders,
                         actionableOrdersHasMore:
@@ -122,20 +137,32 @@ export function buildShopDataAnswerContext(
                   : {}),
               ...(orderPresentations.includes('cancelled')
                   ? {
-                        cancelledOrders: snapshot.cancelledOrders,
-                        cancelledOrdersHasMore: snapshot.cancelledOrdersHasMore,
+                        cancelledOrders: orderStatusInPeriod
+                            ? statusPages?.cancelled.orders
+                            : snapshot.cancelledOrders,
+                        cancelledOrdersHasMore: orderStatusInPeriod
+                            ? statusPages?.cancelled.hasMore
+                            : snapshot.cancelledOrdersHasMore,
                     }
                   : {}),
               ...(orderPresentations.includes('delivered-list')
                   ? {
-                        deliveredOrders: snapshot.deliveredOrders,
-                        deliveredOrdersHasMore: snapshot.deliveredOrdersHasMore,
+                        deliveredOrders: orderStatusInPeriod
+                            ? statusPages?.delivered.orders
+                            : snapshot.deliveredOrders,
+                        deliveredOrdersHasMore: orderStatusInPeriod
+                            ? statusPages?.delivered.hasMore
+                            : snapshot.deliveredOrdersHasMore,
                     }
                   : {}),
               ...(orderPresentations.includes('completed-list')
                   ? {
-                        completedOrders: snapshot.completedOrders,
-                        completedOrdersHasMore: snapshot.completedOrdersHasMore,
+                        completedOrders: orderStatusInPeriod
+                            ? statusPages?.completed.orders
+                            : snapshot.completedOrders,
+                        completedOrdersHasMore: orderStatusInPeriod
+                            ? statusPages?.completed.hasMore
+                            : snapshot.completedOrdersHasMore,
                     }
                   : {}),
               ...(asksForPeriodOrders
@@ -143,8 +170,9 @@ export function buildShopDataAnswerContext(
                         latestOrders: snapshot.orderPeriod?.latestOrders,
                         latestOrdersHasMore: snapshot.orderPeriod?.hasMore,
                     }
-                  : orderPresentations.includes('details') ||
-                      orderPresentations.includes('overview')
+                  : !orderStatusInPeriod &&
+                      (orderPresentations.includes('details') ||
+                          orderPresentations.includes('overview'))
                     ? { latestOrders: snapshot.latestOrders }
                     : {}),
           }
@@ -181,7 +209,7 @@ export function buildShopDataAnswerContext(
         range: snapshot.range,
         kpis,
         ...orderContext,
-        ...(orders && !hasOnlyOrderCount
+        ...(orders && !orderStatusInPeriod && !hasOnlyOrderCount
             ? { pendingReturns: snapshot.kpis.pendingReturns }
             : {}),
         ...(revenue ? { revenueTrend: snapshot.revenueTrend } : {}),

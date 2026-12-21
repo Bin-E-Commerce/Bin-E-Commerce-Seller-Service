@@ -59,6 +59,156 @@ describe('SellerQuestionUnderstandingService', () => {
         jest.clearAllMocks();
     });
 
+    // Câu ghép hai KPI không được rơi vào nhánh đếm đơn đơn lẻ hoặc lấy doanh thu theo nhầm kỳ.
+    it('keeps sales and completed-order counts in their distinct periods', async () => {
+        // Arrange
+        const question =
+            'Doanh thu 30 ngày và số đơn hoàn tất 7 ngày là bao nhiêu?';
+
+        // Act
+        const result = await target.understand({
+            question,
+            interactionMode: 'shop_data',
+        });
+
+        // Assert
+        expect(result.tasks).toEqual([
+            expect.objectContaining({
+                domain: 'seller-revenue',
+                resolvedQuestion: 'Doanh thu 30 ngày qua',
+                shopDataIntent: 'revenue_total',
+            }),
+            expect.objectContaining({
+                domain: 'seller-orders',
+                resolvedQuestion: 'Số đơn hoàn tất 7 ngày qua',
+                shopDataIntent: 'completed_orders',
+            }),
+        ]);
+        expect(mockPlanner.classify).not.toHaveBeenCalled();
+    });
+
+    // Chủ đề giao thất bại và câu nối về tồn giữ chỗ phải dùng đúng miền tài liệu dù cùng có từ “hủy”.
+    it.each([
+        {
+            question: 'Giao hàng thất bại đã được xem là hủy đơn chưa?',
+            previous: undefined,
+            domain: 'order-status',
+            relation: 'NEW_TOPIC',
+        },
+        {
+            question: 'Nếu hủy đơn thì phần đó đi đâu?',
+            previous:
+                'Biến thể đang giữ chỗ cho checkout. Tồn khả dụng thay đổi thế nào?',
+            domain: 'product-content',
+            relation: 'FOLLOW_UP',
+        },
+        {
+            question:
+                'Đơn đã giao nhưng người mua chưa xác nhận có được tính doanh thu không?',
+            previous: undefined,
+            domain: 'fees-settlement',
+            relation: 'NEW_TOPIC',
+        },
+        {
+            question: 'Lúc đó đã có tiền hoàn chưa?',
+            previous: 'Khi shop chấp thuận trả hàng thì tới trạng thái nào?',
+            domain: 'returns-refunds',
+            relation: 'FOLLOW_UP',
+        },
+        {
+            question:
+                'Shop có được hủy đơn khi vận đơn ở PICKUP_ASSIGNED không?',
+            previous: undefined,
+            domain: 'order-processing',
+            relation: 'NEW_TOPIC',
+        },
+        {
+            question:
+                'Người mua báo có vấn đề sau giao, hai trường trạng thái đổi ra sao?',
+            previous: undefined,
+            domain: 'order-status',
+            relation: 'NEW_TOPIC',
+        },
+        {
+            question: 'Tôi xem lịch sử rút tiền ở đâu?',
+            previous: undefined,
+            domain: 'fees-settlement',
+            relation: 'NEW_TOPIC',
+        },
+        {
+            question: 'Thay đổi tài khoản nhận tiền cần admin duyệt không?',
+            previous: undefined,
+            domain: 'seller-center-troubleshooting',
+            relation: 'NEW_TOPIC',
+        },
+        {
+            question: 'Tồn kho hiển thị null nghĩa là 0 hay chưa có số liệu?',
+            previous: undefined,
+            domain: 'product-content',
+            relation: 'NEW_TOPIC',
+        },
+    ])(
+        'grounds the policy question in $domain',
+        async ({ question, previous, domain, relation }) => {
+            // Arrange
+            const history = previous
+                ? [{ role: 'user' as const, content: previous }]
+                : [];
+
+            // Act
+            const plan = await target.understand({
+                question,
+                history,
+                interactionMode: 'knowledge',
+            });
+
+            // Assert
+            expect(plan).toMatchObject({
+                status: 'READY',
+                contextRelation: relation,
+                tasks: [
+                    {
+                        domain,
+                        requestType: 'READ_QUERY',
+                        resolvedQuestion: expect.stringContaining(question),
+                    },
+                ],
+            });
+            expect(mockPlanner.classify).not.toHaveBeenCalled();
+        },
+    );
+
+    // Đếm trạng thái đơn giản giữ nguyên câu hỏi để bộ đọc downstream lấy đúng kỳ và không tự đổi sang danh sách.
+    it.each([
+        [
+            'Shop có bao nhiêu đơn đã hoàn tất trong 7 ngày gần nhất?',
+            'completed_orders',
+        ],
+        ['Có bao nhiêu đơn đã hủy tháng 11?', 'order_status_count'],
+        ['Có bao nhiêu đơn đã giao trong 30 ngày qua?', 'order_status_count'],
+    ])('recognizes a count for %s', async (question, intent) => {
+        // Arrange / Act
+        const plan = await target.understand({
+            question,
+            interactionMode: 'shop_data',
+        });
+
+        // Assert
+        expect(plan).toMatchObject({
+            status: 'READY',
+            tasks: [
+                {
+                    domain: 'seller-orders',
+                    requestType: 'READ_QUERY',
+                    shopDataIntent: intent,
+                    resolvedQuestion: question,
+                },
+            ],
+        });
+        expect(mockPlanner.classify).not.toHaveBeenCalled();
+    });
+
+    // Câu ngoài các nhánh chắc chắn vẫn được planner phân loại và validator kiểm tra.
     it('should return a validated plan after exactly one planner request', async () => {
         // Arrange
         mockPlanner.classify.mockResolvedValue({

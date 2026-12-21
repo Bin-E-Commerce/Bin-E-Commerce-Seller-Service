@@ -6,23 +6,24 @@ import { formatSellerDashboardDateRange } from '@/modules/seller-dashboard/appli
 
 // Quy tắc dùng chung cho câu hỏi chỉ số Dashboard và tài liệu có căn cứ về doanh thu.
 export const REVENUE_RECOGNITION_REPLY =
-    'Dashboard cộng tiền hàng của shop từ đơn đã xác nhận (CONFIRMED) và giao nhận hoàn tất (COMPLETED). Đơn hủy, đơn đang giao, phí giao hàng và mặt hàng đang trong quy trình hoàn không được tính vào chỉ số này.';
+    'Dashboard cộng tiền hàng theo ngày đặt đơn, khi đơn ở `CONFIRMED` và giao nhận đã `COMPLETED`. Đơn đang vận chuyển, mới giao (`DELIVERED`) hoặc đã hủy chưa đủ điều kiện. Phí vận chuyển không cộng vào doanh thu. Với yêu cầu trả hàng ở bước bị loại, chỉ trừ tiền của dòng hàng thuộc yêu cầu đó.';
 
 const MONEY = new Intl.NumberFormat('vi-VN', {
     style: 'currency',
     currency: 'VND',
 });
-const REPORT_DATE = new Intl.DateTimeFormat('vi-VN', {
-    timeZone: 'Asia/Ho_Chi_Minh',
-});
-
 // Mỗi intent chỉ đọc trường đúng nghĩa trong snapshot. Với dữ liệu theo kỳ,
-// số đơn tất cả và trang đơn mới nhất cùng được tính theo thời điểm tạo.
+// tổng đơn dùng ngày tạo, còn đếm theo trạng thái dùng ngày của hoạt động tương ứng.
 export function buildShopDataMetricReply(
     intent: SellerQuestionShopDataIntent | undefined,
     snapshot: SellerDashboardSnapshot,
     question = '',
+    orderStatusInPeriod = false,
 ): string | undefined {
+    const statusPages = snapshot.orderPeriod?.byStatus;
+    const rangeLabel = orderStatusInPeriod
+        ? 'Từ ' + formatSellerDashboardDateRange(snapshot.range)
+        : '';
     switch (intent) {
         case 'revenue_total':
             // Dùng cùng biên ngày Việt Nam với biểu đồ, không để model tự diễn giải timestamp UTC.
@@ -105,44 +106,93 @@ export function buildShopDataMetricReply(
                       ', chưa có sản phẩm bán ra được ghi nhận doanh thu.';
         }
         case 'completed_orders':
+            if (orderStatusInPeriod) {
+                return statusPages
+                    ? `${rangeLabel}, shop có ${statusPages.completed.totalCount} đơn hoàn tất, tính theo ngày hoàn tất.`
+                    : undefined;
+            }
             return (
                 'Toàn shop hiện có ' +
                 snapshot.orderStatusCounts.completed +
                 ' đơn hoàn thành.'
             );
-        case 'order_status_count':
-            // Số trạng thái trong snapshot là toàn shop. Có mốc kỳ thì không dùng aggregate này để trả số đếm.
+        case 'order_status_count': {
+            // Nếu có nhiều trạng thái hoặc yêu cầu liệt kê đi kèm, để pipeline tổng hợp từ các trang đúng kỳ.
             if (
-                /(?:\d+\s*ngày|tháng|hôm nay|hôm qua|tuần|từ\s+\d)/iu.test(
+                /liệt kê|danh sách|đơn nào|mã đơn|lý do|vì sao|chưa xác nhận|chưa hoàn tất|chưa hoàn thành/iu.test(
                     question,
                 )
+            ) {
+                return undefined;
+            }
+            // Đếm mỗi trạng thái theo đúng một phạm vi. Đã giao gồm cả đơn chờ xác nhận và đơn đã hoàn tất.
+            if (
+                /chỉ|riêng/iu.test(question) &&
+                /đã giao|delivered/iu.test(question)
             )
                 return undefined;
-            if (/hủy|huỷ|cancelled/iu.test(question)) {
-                return (
-                    'Toàn shop hiện có ' +
-                    snapshot.orderStatusCounts.cancelled +
-                    ' đơn đã hủy.'
-                );
+            const counts = snapshot.orderStatusCounts;
+            const statuses = [
+                {
+                    matches: /hoàn thành|hoàn tất|completed/iu,
+                    page: statusPages?.completed,
+                    count: counts.completed,
+                    label: 'hoàn tất',
+                },
+                {
+                    matches: /đã giao|giao thành công|delivered/iu,
+                    page: statusPages?.delivered,
+                    count: counts.delivered + counts.completed,
+                    label: 'giao thành công',
+                },
+                {
+                    matches: /hủy|huỷ|cancelled/iu,
+                    page: statusPages?.cancelled,
+                    count: counts.cancelled,
+                    label: 'đã hủy',
+                },
+            ].filter(({ matches }) => matches.test(question));
+            if (
+                !statuses.length ||
+                (orderStatusInPeriod && statuses.some(({ page }) => !page))
+            ) {
+                return undefined;
             }
-            return undefined;
-        case 'completed_order_list':
+            const countsByStatus = statuses.map(
+                ({ page, count, label }) =>
+                    `${orderStatusInPeriod ? page?.totalCount : count} đơn ${label}`,
+            );
+            return `${orderStatusInPeriod ? rangeLabel + ', shop có' : 'Toàn shop hiện có'} ${countsByStatus.join(' và ')}.`;
+        }
+        case 'completed_order_list': {
             // Chỉ dùng danh sách Order Service đã lọc trạng thái, không lấy trang đơn chung gần đây.
-            return snapshot.completedOrders.length
-                ? 'Các đơn hoàn thành gần đây' +
-                      (snapshot.completedOrdersHasMore
-                          ? ' (hiển thị một phần)'
-                          : '') +
+            if (orderStatusInPeriod && !statusPages) return undefined;
+            const orders = orderStatusInPeriod
+                ? (statusPages?.completed.orders ?? [])
+                : snapshot.completedOrders;
+            const hasMore = orderStatusInPeriod
+                ? statusPages?.completed.hasMore
+                : snapshot.completedOrdersHasMore;
+            return orders.length
+                ? (orderStatusInPeriod
+                      ? `${rangeLabel}, các đơn hoàn tất`
+                      : 'Các đơn hoàn thành gần đây') +
+                      (hasMore ? ' (hiển thị một phần)' : '') +
                       ':\n' +
-                      snapshot.completedOrders
-                          .map((order) => '- ' + order.orderNumber)
-                          .join('\n')
-                : 'Shop hiện không có đơn hoàn thành.';
+                      orders.map((order) => '- ' + order.orderNumber).join('\n')
+                : orderStatusInPeriod
+                  ? `${rangeLabel}, shop có 0 đơn hoàn tất.`
+                  : 'Shop hiện không có đơn hoàn thành.';
+        }
 
         case 'pending_confirmation_count':
-            return `Shop hiện có ${snapshot.kpis.pendingConfirmation} đơn đang chờ xác nhận.`;
+            return orderStatusInPeriod
+                ? undefined
+                : `Shop hiện có ${snapshot.kpis.pendingConfirmation} đơn đang chờ xác nhận.`;
         case 'pending_return_count':
-            return `Shop hiện có ${snapshot.kpis.pendingReturns} yêu cầu trả hàng đang chờ xử lý.`;
+            return orderStatusInPeriod
+                ? undefined
+                : `Shop hiện có ${snapshot.kpis.pendingReturns} yêu cầu trả hàng đang chờ xử lý.`;
         case 'revenue_recognition':
             return REVENUE_RECOGNITION_REPLY;
         case 'order_total':
@@ -150,18 +200,15 @@ export function buildShopDataMetricReply(
             // Nguồn theo kỳ chưa có thì để caller báo thiếu dữ liệu; không dùng tổng doanh thu hay tổng toàn shop để thay thế.
             const period = snapshot.orderPeriod;
             if (!period) return undefined;
-            const from = REPORT_DATE.format(new Date(snapshot.range.from));
-            const to = REPORT_DATE.format(
-                new Date(new Date(snapshot.range.to).getTime() - 1),
-            );
-            const rangeLabel = `Từ ${from} đến ${to}`;
+            const orderRange =
+                'Từ ' + formatSellerDashboardDateRange(snapshot.range);
             if (intent === 'order_total') {
-                return `${rangeLabel}, shop có ${period.totalCount} đơn hàng tính tất cả trạng thái.`;
+                return `${orderRange}, shop có ${period.totalCount} đơn hàng tính tất cả trạng thái.`;
             }
             if (!period.latestOrders.length) {
-                return `${rangeLabel}, shop có 0 đơn hàng.`;
+                return `${orderRange}, shop có 0 đơn hàng.`;
             }
-            return `${rangeLabel}, đây là ${period.latestOrders.length} đơn hàng mới nhất của shop.`;
+            return `${orderRange}, đây là ${period.latestOrders.length} đơn hàng mới nhất của shop.`;
         }
         default:
             return undefined;

@@ -88,6 +88,22 @@ describe('resolveSellerCopilotRange', () => {
             resolveSellerCopilotRange('Doanh thu tháng 13', undefined, now),
         ).toBeNull();
     });
+    // Lúc đầu tháng theo giờ Việt Nam, “trong tháng trước” vẫn là toàn bộ tháng lịch liền trước.
+    it('resolves the previous month in a two-status question at the local year boundary', () => {
+        // Arrange
+        const target = resolveSellerCopilotRange;
+        const localNewYear = new Date('2026-12-31T17:05:00.000Z');
+
+        // Act
+        const result = target(
+            'So sánh đơn đã giao và hoàn tất trong tháng trước.',
+            '30d',
+            localNewYear,
+        );
+
+        // Assert
+        expect(result).toBe('calendar-month:2026-12');
+    });
 
     // Câu không nêu kỳ dùng range legacy nếu có; nếu không thì giữ mặc định sản phẩm 30 ngày.
     it('should preserve a legacy range or default to 30 days when unspecified', () => {

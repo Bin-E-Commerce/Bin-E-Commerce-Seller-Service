@@ -86,6 +86,15 @@ function buildProductAvailabilityReply(
     ].join('\n');
 }
 
+// Chỉ nêu tồn một SKU khi catalog đã lọc xuống đúng biến thể và người bán hỏi số giữ chỗ hoặc hỏi đọc SKU trước preview.
+function buildExactVariantInventoryReply(
+    product: SellerCopilotProductCatalogSnapshot['items'][number],
+): string | undefined {
+    const [variant] = product.variants;
+    if (product.variants.length !== 1 || !variant) return undefined;
+    return `SKU ${variant.sellerSku ?? variant.sku} (${product.name}, ${variant.name}) hiện có ${variant.available} đơn vị khả dụng và ${variant.reserved} đơn vị đang giữ chỗ. Tồn giữ chỗ được ghi riêng.`;
+}
+
 // Gói toàn bộ input cần cho answer để service không phải đọc state nội bộ của use case.
 interface GenerateGroundedSellerAnswerInput {
     preparedChat: PreparedSellerCopilotChat;
@@ -140,6 +149,7 @@ export class GenerateGroundedSellerAnswerService {
             hasContextPayload,
             hasUnansweredKnowledge,
             originalQuestionWasRetried,
+            orderStatusInPeriod,
             productCatalog,
             productDetailStatus,
             routing,
@@ -161,6 +171,7 @@ export class GenerateGroundedSellerAnswerService {
                       answerTasks[0]?.shopDataIntent,
                       shopSnapshot,
                       answerTasks[0]?.resolvedQuestion,
+                      orderStatusInPeriod,
                   )
                 : undefined;
         const asksForPeriodTotal = answerTasks.some(
@@ -169,12 +180,48 @@ export class GenerateGroundedSellerAnswerService {
         const orderDetailsInPeriod = answerTasks.some(
             (task) => task.shopDataIntent === 'recent_orders',
         );
+        // Các câu hỏi theo kỳ chỉ được trả từ nguồn tương ứng; bản Order Service cũ có thể chưa gửi trang trạng thái.
+        const needsPeriodStatus =
+            orderStatusInPeriod &&
+            answerTasks.some(
+                (task) =>
+                    task.domain === 'seller-orders' &&
+                    [
+                        'completed_orders',
+                        'completed_order_list',
+                        'delivered_orders',
+                        'cancelled_orders',
+                        'order_status_count',
+                    ].includes(task.shopDataIntent ?? ''),
+            );
 
         // Quy tắc tài chính khai báo rõ nguồn. Chỉ gắn citation khi đã truy xuất được đúng miền tài liệu.
         const feeEvidence = evidence.filter(
             (hit) => hit.domainCode === 'fees-settlement',
         );
+        const revenuePolicyEvidence = feeEvidence.filter(
+            (hit) =>
+                /CONFIRMED/u.test(hit.content) &&
+                /COMPLETED/u.test(hit.content) &&
+                /doanh thu|tiền hàng/iu.test(hit.content),
+        );
         const financeQuestion = request.message;
+        const asksRevenuePolicy =
+            answerTasks.length === 1 &&
+            (answerTasks[0]?.resolvedQuestion.startsWith(
+                'Điều kiện Dashboard ghi nhận doanh thu.',
+            ) ||
+                /trạng thái.*(?:tính|ghi nhận) doanh thu/iu.test(
+                    financeQuestion,
+                ));
+        const outdatedRevenueEvidence = feeEvidence.filter(
+            (hit) =>
+                hit.sectionPath.some((section) =>
+                    /doanh thu hiển thị trên trang tổng quan shop/iu.test(
+                        section,
+                    ),
+                ) && /dù giao hàng chưa hoàn tất/iu.test(hit.content),
+        );
         // Chỉ dùng quy tắc hủy nếu chunk thực tế chứa cả hai mốc vận đơn và giải thích việc hủy.
         const cancellationEvidence = evidence.filter(
             (hit) =>
@@ -194,20 +241,18 @@ export class GenerateGroundedSellerAnswerService {
                 ? 'Shop có thể hủy khi đơn còn CONFIRMED và giao nhận ở TO_SHIP. Nếu đã tạo vận đơn, chỉ hủy khi vận đơn còn READY_TO_SHIP hoặc PICKUP_ASSIGNED và hãng chưa lấy kiện. Shop cần nhập lý do hủy. Sau khi hãng lấy kiện hoặc đơn đã ở SHIPPING, DELIVERED hay COMPLETED, luồng này không cho hủy.'
                 : undefined;
         const fixedKnowledgeReply =
-            interactionMode === 'knowledge' && feeEvidence.length
-                ? /trạng thái.*(?:tính|ghi nhận) doanh thu/iu.test(
+            interactionMode === 'knowledge' &&
+            answerTasks.length === 1 &&
+            feeEvidence.length
+                ? /doanh thu.*(?:đoán|tính).*(?:hoàn|trả).*khách/iu.test(
                       financeQuestion,
                   )
-                    ? REVENUE_RECOGNITION_REPLY
-                    : /doanh thu.*(?:đoán|tính).*(?:hoàn|trả).*khách/iu.test(
+                    ? 'Số tiền hoàn cần đối chiếu theo từng yêu cầu trả hàng. Doanh thu Dashboard là tổng tiền hàng theo kỳ. Bạn có thể xem trạng thái yêu cầu tại mục Xử lý hoàn hàng.'
+                    : /(?:khi nào|ngày nào|thời điểm).*tiền về ngân hàng/iu.test(
                             financeQuestion,
                         )
-                      ? 'Số tiền hoàn cần đối chiếu theo từng yêu cầu trả hàng. Doanh thu Dashboard là tổng tiền hàng theo kỳ. Bạn có thể xem trạng thái yêu cầu tại mục Xử lý hoàn hàng.'
-                      : /(?:khi nào|ngày nào|thời điểm).*tiền về ngân hàng/iu.test(
-                              financeQuestion,
-                          )
-                        ? 'Tài liệu không nêu ngày tiền về cho từng yêu cầu. Bạn có thể xem trạng thái rút tiền trong mục Ví. Muốn xác nhận ngân hàng đã ghi có, hãy đối chiếu giao dịch tại ngân hàng.'
-                        : undefined
+                      ? 'Tài liệu không nêu ngày tiền về cho từng yêu cầu. Bạn có thể xem trạng thái rút tiền trong mục Ví. Muốn xác nhận ngân hàng đã ghi có, hãy đối chiếu giao dịch tại ngân hàng.'
+                      : undefined
                 : undefined;
         const walletComparison =
             readsShopData &&
@@ -215,12 +260,28 @@ export class GenerateGroundedSellerAnswerService {
                 ? 'Doanh thu Dashboard cộng tiền hàng đủ điều kiện trong kỳ bạn chọn. Số dư khả dụng là số tiền có thể sử dụng tại thời điểm xem Ví. Hai số có thể khác nhau. Bạn mở mục Ví để xem số dư hiện tại.'
                 : undefined;
 
-        // Chỉ đọc tổng tồn ở câu hỏi còn hàng khi insight đã xác định đúng một sản phẩm.
+        // Đọc biến thể từ catalog đã lọc theo tenant và khớp SKU của lượt này, không dùng tổng tồn của cả sản phẩm.
+        const exactVariantReply =
+            readsShopData &&
+            answerTasks.length === 1 &&
+            answerTasks[0]?.shopDataIntent === 'product_detail' &&
+            productDetailStatus === 'explicit_match' &&
+            productCatalog?.items.length === 1 &&
+            productCatalog.items[0] &&
+            (/giữ chỗ/iu.test(request.message) ||
+                (/^(?:đọc|xem|kiểm tra)(?: thông tin)? sku\b/iu.test(
+                    request.message,
+                ) &&
+                    /xem trước/iu.test(request.message)))
+                ? buildExactVariantInventoryReply(productCatalog.items[0])
+                : undefined;
+        // Câu hỏi theo sản phẩm vẫn hiển thị tồn từng biến thể. Điều kiện scope ngăn một tên gần giống thành đáp án.
         const stockProduct =
             readsShopData &&
             answerTasks.length === 1 &&
             answerTasks[0]?.shopDataIntent === 'product_detail' &&
-            answerTasks[0].productId &&
+            (answerTasks[0].productId ||
+                productDetailStatus === 'explicit_match') &&
             /(?:còn hàng|tồn khả dụng|tồn kho)/iu.test(request.message) &&
             !/\bsku\b|giá|mô tả|size|cỡ/iu.test(request.message) &&
             productCatalog?.items.length === 1
@@ -243,8 +304,12 @@ export class GenerateGroundedSellerAnswerService {
                 'Mình chưa xác định được sản phẩm bạn muốn xem. Bạn gửi tên đầy đủ hoặc mã SKU giúp mình nhé.';
             answerStatus = 'unsupported';
             answerStatusReason = 'insufficient_evidence';
-        } else if (stockProduct) {
-            assistantReply = buildProductAvailabilityReply(stockProduct);
+        } else if (exactVariantReply || stockProduct) {
+            assistantReply =
+                exactVariantReply ??
+                (stockProduct
+                    ? buildProductAvailabilityReply(stockProduct)
+                    : '');
             dataSources = [
                 { kind: 'live_data', label: 'Dữ liệu live của shop' },
             ];
@@ -260,6 +325,25 @@ export class GenerateGroundedSellerAnswerService {
             assistantReply = cancellationReply;
             citations = mapSellerCopilotCitations(cancellationEvidence);
             yield { type: 'sources', items: citations };
+        } else if (interactionMode === 'knowledge' && asksRevenuePolicy) {
+            // Dùng điều kiện Dashboard thực thi. Đoạn tài liệu cũ chỉ được dẫn để chỉ rõ xung đột, không làm căn cứ cho quy tắc hiện tại.
+            assistantReply = REVENUE_RECOGNITION_REPLY;
+            if (revenuePolicyEvidence.length) {
+                citations = mapSellerCopilotCitations(revenuePolicyEvidence);
+            } else if (outdatedRevenueEvidence.length) {
+                assistantReply +=
+                    ' Đoạn tài liệu bên dưới còn mô tả quy tắc cũ. Các điều kiện ở trên là quy tắc Dashboard đang áp dụng.';
+                citations = mapSellerCopilotCitations(
+                    outdatedRevenueEvidence,
+                ).map((item) => ({
+                    ...item,
+                    label: item.label + ' (quy tắc cũ)',
+                }));
+            } else {
+                assistantReply +=
+                    ' Đây là quy tắc Dashboard đang áp dụng. Mình chưa tìm được đoạn tài liệu khớp hoàn toàn với quy tắc này.';
+            }
+            if (citations.length) yield { type: 'sources', items: citations };
         } else if (fixedKnowledgeReply) {
             assistantReply = fixedKnowledgeReply;
             citations = mapSellerCopilotCitations(feeEvidence);
@@ -277,6 +361,7 @@ export class GenerateGroundedSellerAnswerService {
                     shopDataPresentation?.visualizationTypes ?? [],
                 dashboard: shopSnapshot,
                 orderDetailsInPeriod,
+                orderStatusInPeriod,
                 productCatalog,
                 shop: preparedChat.shopProfile,
             });
@@ -285,8 +370,10 @@ export class GenerateGroundedSellerAnswerService {
         } else if (
             readsShopData &&
             shopSnapshot &&
-            (asksForPeriodTotal || orderDetailsInPeriod) &&
-            !shopSnapshot.orderPeriod
+            (((asksForPeriodTotal || orderDetailsInPeriod) &&
+                !shopSnapshot.orderPeriod) ||
+                (needsPeriodStatus && !shopSnapshot.orderPeriod?.byStatus)) &&
+            answerTasks.length === 1
         ) {
             // Có snapshot tổng chưa đảm bảo Order Service đã trả dữ liệu của kỳ cần xem.
             assistantReply =
@@ -296,8 +383,7 @@ export class GenerateGroundedSellerAnswerService {
         } else if (readsShopData && !context.hasContextData) {
             // Lỗi nguồn khác với catalog/range rỗng; không gọi model để model suy diễn thành số 0 hay “không có dữ liệu”.
             const unavailableSources = contextData.unavailableSources as
-                | string[]
-                | undefined;
+                string[] | undefined;
             assistantReply = unavailableSources?.length
                 ? `Mình chưa tải được ${unavailableSources.join(', ')} lúc này nên chưa thể xác minh dữ liệu shop. Bạn thử lại sau nhé.`
                 : 'Mình chưa tải được hồ sơ hoặc dữ liệu live của shop lúc này. Bạn thử lại sau nhé.';
@@ -460,6 +546,7 @@ export class GenerateGroundedSellerAnswerService {
                           dashboard: shopSnapshot,
                           productCatalog,
                           orderDetailsInPeriod,
+                          orderStatusInPeriod,
                           account: accountProfile,
                           shop: preparedChat.shopProfile,
                       })

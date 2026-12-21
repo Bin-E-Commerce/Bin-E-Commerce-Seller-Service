@@ -33,9 +33,16 @@ export function resolveChatModeHandoff(
     // Tiền bán được của chính shop cần dữ liệu riêng nếu planner nhận nhầm là hội thoại.
     if (
         tasks.every((task) => task.requestType === 'SMALL_TALK') &&
-        /(?:shop (?:mình|tôi)|cửa hàng (?:mình|tôi)).*(?:bán được bao nhiêu tiền|doanh thu)/iu.test(
+        (/(?:shop (?:mình|tôi)|cửa hàng (?:mình|tôi)).*(?:bán được bao nhiêu tiền|doanh thu)/iu.test(
             question,
-        )
+        ) ||
+            (/doanh thu.*(?:bao nhiêu|số tiền)|bao nhiêu.*doanh thu/iu.test(
+                question,
+            ) &&
+                /(?:shop (?:mình|tôi)|cửa hàng (?:mình|tôi)|\d+ ngày (?:qua|gần đây)|tháng (?:này|trước))/iu.test(
+                    question,
+                ) &&
+                !/ví dụ|giả sử|bản nháp/iu.test(question)))
     ) {
         return 'Bạn chọn Dữ liệu shop ở nút chế độ cạnh ô nhập rồi gửi lại câu hỏi để xem doanh thu của shop.';
     }

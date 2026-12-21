@@ -16,7 +16,13 @@ import type {
 import { SellerInventoryAgentService } from '@/modules/seller-copilot/application/modes/agent/services/seller-inventory-agent.service';
 import { SellerProductAgentService } from '@/modules/seller-copilot/application/modes/agent/services/seller-product-agent.service';
 import { normalizeSellerCommandText } from '@/modules/seller-copilot/application/modes/agent/utils/normalize-seller-command-text.util';
+import {
+    isStandaloneInventoryChange,
+    resolveTrailingInventoryPreview,
+} from '@/modules/seller-copilot/application/modes/agent/utils/parse-seller-inventory-command.util';
 import { resolveShopDataPresentation } from '@/modules/seller-copilot/application/answer/modes/shop-data/presentation/resolve-shop-data-presentation.util';
+import { resolveShopDataCapabilityLimit } from '@/modules/seller-copilot/application/answer/modes/shop-data/context/resolve-shop-data-capability-limit.util';
+import type { SellerQuestionPlan } from '@/modules/seller-copilot/application/question-understanding/shared/types/seller-question-plan.types';
 import { resolveProductDetailFollowUp } from '@/modules/seller-copilot/application/answer/modes/shop-data/follow-ups/resolve-product-detail-follow-up.util';
 import { resolveAgentSkuPriceFollowUp } from '@/modules/seller-copilot/application/answer/modes/agent/follow-ups/resolve-agent-sku-price-follow-up.util';
 import { resolveAgentInventoryFollowUp } from '@/modules/seller-copilot/application/answer/modes/agent/follow-ups/resolve-agent-inventory-follow-up.util';
@@ -153,17 +159,30 @@ export class StreamSellerCopilotUseCase {
 
         // Câu tiếp nối xả hàng đã xác minh theo phiên nên ghép lại lệnh gốc để planner thấy đầy đủ ý định.
         // Input ghép chỉ phục vụ định tuyến; lịch sử vẫn lưu nguyên câu người bán và quyền ghi vẫn qua xác nhận.
-        const generatedPlan = await this.understanding.understand({
-            question: clearanceFollowUp.contextMessages.length
-                ? [
-                      ...clearanceFollowUp.contextMessages,
-                      clearanceFollowUp.message,
-                  ].join('\n')
-                : request.message.trim(),
-            history,
-            interactionMode,
-            signal,
-        });
+        // Với dữ kiện nằm ngoài nguồn hiện có, trả giới hạn cụ thể thay vì dựa vào mode handoff hoặc truy vấn một KPI gần nghĩa.
+        const unavailableDataReply =
+            interactionMode === 'shop_data'
+                ? resolveShopDataCapabilityLimit(request.message)
+                : undefined;
+        const generatedPlan: SellerQuestionPlan = unavailableDataReply
+            ? {
+                  status: 'OUT_OF_SCOPE',
+                  contextRelation: 'NEW_TOPIC',
+                  tasks: [],
+                  clarificationQuestion: null,
+                  failureReason: null,
+              }
+            : await this.understanding.understand({
+                  question: clearanceFollowUp.contextMessages.length
+                      ? [
+                            ...clearanceFollowUp.contextMessages,
+                            clearanceFollowUp.message,
+                        ].join('\n')
+                      : request.message.trim(),
+                  history,
+                  interactionMode,
+                  signal,
+              });
         // Đại từ chỉ sản phẩm được nối với insight backend gần nhất trong cùng phiên; route vẫn qua registry trước khi gọi Product Service.
         const followUpPlan =
             interactionMode === 'shop_data' || interactionMode === 'agent'
@@ -247,6 +266,7 @@ export class StreamSellerCopilotUseCase {
 
         // Handoff được quyết định trước pipeline đọc/ghi; nếu không cần đổi mode, Chat tiếp tục xử lý hội thoại phổ thông.
         let assistantReply =
+            unavailableDataReply ??
             chatModeHandoff ??
             buildSellerCopilotInitialReply(plan, interactionMode);
         let citations: GeneratedSellerCopilotAnswer['citations'] = [];
@@ -254,7 +274,10 @@ export class StreamSellerCopilotUseCase {
         let insights: GeneratedSellerCopilotAnswer['insights'] = [];
         let answerStatus: GeneratedSellerCopilotAnswer['answerStatus'];
         let answerStatusReason: GeneratedSellerCopilotAnswer['answerStatusReason'];
-        if (
+        if (unavailableDataReply) {
+            answerStatus = 'unsupported';
+            answerStatusReason = 'insufficient_evidence';
+        } else if (
             plan.status === 'PLANNER_UNAVAILABLE' ||
             plan.status === 'PLANNER_INVALID_RESPONSE'
         ) {
@@ -342,7 +365,15 @@ export class StreamSellerCopilotUseCase {
                     assistantReply = readResult.assistantReply;
                     readAnswerReply = readResult.assistantReply;
                     readAnswerStreamed = readResult.assistantResponseStreamed;
-                    readBlocked = readResult.blocked;
+                    // Không dựng preview dựa trên SKU đã hỏi đọc nếu phần đọc đó thiếu dữ liệu hoặc chưa xác định đúng SKU.
+                    readBlocked =
+                        readResult.blocked ||
+                        (agentReadTasks.some(
+                            (task) => task.shopDataIntent === 'product_detail',
+                        ) &&
+                            (readResult.answerStatus === 'source_unavailable' ||
+                                readResult.answerStatus === 'unsupported' ||
+                                readResult.dataSources.length === 0));
                     citations = readResult.citations;
                     dataSources = readResult.dataSources;
                     insights = readResult.insights;
@@ -395,17 +426,23 @@ export class StreamSellerCopilotUseCase {
                             ownerUserId: preparedChat.ownerUserId,
                             shopId: preparedChat.shopId,
                             conversationId: preparedChat.conversationId,
-                            // Lệnh @tồn-kho đã được người bán chọn rõ; giữ nguyên số, phép cộng/trừ và SKU từ input.
+                            // Lệnh tồn đơn nghĩa giữ nguyên số, phép cộng/trừ và SKU từ input; không dùng bản diễn giải của planner.
                             // Câu ghép vẫn dùng phần đã tách riêng để nội dung đọc không bị diễn giải thành lệnh ghi.
                             message:
                                 (inventoryFollowUp.kind === 'resolved' ||
-                                    (explicitAgentCommand &&
-                                        explicitAgentAction === 'inventory')) &&
+                                    (explicitAgentAction === 'inventory' &&
+                                        (explicitAgentCommand ||
+                                            isStandaloneInventoryChange(
+                                                request.message,
+                                            )))) &&
                                 !plan.tasks.some(
                                     (task) => task.requestType === 'READ_QUERY',
                                 )
                                     ? request.message
-                                    : (inventoryChanges[0]?.resolvedQuestion ??
+                                    : (resolveTrailingInventoryPreview(
+                                          request.message,
+                                      ) ??
+                                      inventoryChanges[0]?.resolvedQuestion ??
                                       request.message),
                         };
                         if (inventoryFollowUp.kind === 'clarification') {
@@ -857,9 +894,12 @@ export class StreamSellerCopilotUseCase {
         });
         let initialReply = input.initialReply;
         if (loadedContext.contextData.rangeClarification) {
-            // Không âm thầm dùng kỳ mặc định nếu người bán nêu khoảng thời gian backend chưa hỗ trợ.
+            // Hướng dẫn tách kỳ khi nhiều tác vụ cần snapshot khác nhau. Kỳ chưa hỗ trợ cần người bán chọn lại.
             initialReply =
-                'Bạn cho mình biết tháng/năm cần xem hoặc chọn 7, 30, 90 ngày gần nhất nhé. Mình sẽ đối chiếu đúng kỳ bạn muốn.';
+                loadedContext.contextData.rangeClarification ===
+                'multiple_periods'
+                    ? 'Bạn đặt mỗi kỳ trong một câu hỏi riêng nhé. Hai chỉ số đang dùng các khoảng thời gian khác nhau.'
+                    : 'Bạn cho mình biết tháng/năm cần xem hoặc chọn 7, 30, 90 ngày gần nhất nhé. Mình sẽ đối chiếu đúng kỳ bạn muốn.';
         }
 
         return {
@@ -875,7 +915,8 @@ export class StreamSellerCopilotUseCase {
                 requestId: input.requestId,
                 signal: input.signal,
             })),
-            blocked: false,
+            // Nếu chưa xác định đúng kỳ đọc, Agent cũng phải chờ làm rõ trước khi chuẩn bị thay đổi kèm theo.
+            blocked: Boolean(loadedContext.contextData.rangeClarification),
         };
     }
 }
@@ -898,6 +939,8 @@ function detectAgentAction(
         return 'slow_moving_price';
     }
     if (command === 'gia') return 'price';
+    // Tên sản phẩm nằm sau số đích có thể chứa từ “giá” hay “tên”; cú pháp đặt tồn phải thắng từ trong tên.
+    if (isStandaloneInventoryChange(message)) return 'inventory';
     if (command === 'ton-kho') {
         // Có @tồn-kho thì động từ thay đổi luôn đi vào luồng chỉnh một target;
         // sau khi chọn biến thể, “lên N” cũng là target rõ dù không lặp động từ.

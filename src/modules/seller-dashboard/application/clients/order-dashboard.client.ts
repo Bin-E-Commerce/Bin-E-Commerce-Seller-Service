@@ -2,7 +2,10 @@
 
 import { BadGatewayException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { SellerOrderLookup } from '@/modules/seller-dashboard/application/types/seller-dashboard.types';
+import type {
+    SellerDashboardSnapshot,
+    SellerOrderLookup,
+} from '@/modules/seller-dashboard/application/types/seller-dashboard.types';
 import type { SellerDashboardDateRange } from '@/modules/seller-dashboard/application/types/seller-dashboard.types';
 
 export interface OrderDashboardSnapshot {
@@ -46,11 +49,7 @@ export interface OrderDashboardSnapshot {
         }>;
         createdAt: string;
     }>;
-    orderPeriod?: {
-        totalCount: number;
-        latestOrders: OrderDashboardSnapshot['latestOrders'];
-        hasMore: boolean;
-    };
+    orderPeriod?: SellerDashboardSnapshot['orderPeriod'];
     recentReturnOrders: OrderDashboardSnapshot['latestOrders'];
     recentReturnOrdersHasMore: boolean;
     actionableOrders: OrderDashboardSnapshot['latestOrders'];

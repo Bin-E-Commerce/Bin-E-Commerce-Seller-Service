@@ -92,6 +92,51 @@ describe('buildShopDataAnswerContext', () => {
         expect(context).not.toHaveProperty('latestOrders');
     });
 
+    // Aggregate cùng kỳ có thể lớn hơn trang hiển thị. Không để lý do hủy ngoài kỳ hoặc tổng toàn shop vào prompt.
+    it('uses status counts and lists from the same requested period', () => {
+        // Arrange
+        const periodOrders = [
+            { orderNumber: 'cancelled-period-1', cancelReason: 'Hết hàng' },
+        ];
+        const emptyPage = { orders: [], totalCount: 0, hasMore: false };
+        const periodSnapshot = Object.assign({}, snapshot, {
+            orderPeriod: {
+                totalCount: 20,
+                latestOrders: [],
+                hasMore: true,
+                byStatus: {
+                    cancelled: {
+                        orders: periodOrders,
+                        totalCount: 6,
+                        hasMore: true,
+                    },
+                    completed: emptyPage,
+                    delivered: emptyPage,
+                },
+            },
+        }) as never;
+
+        // Act
+        const context = buildShopDataAnswerContext(
+            periodSnapshot,
+            { revenue: false, orders: true, products: false },
+            { orders: ['count', 'cancelled', 'actionable'], products: [] },
+            undefined,
+            true,
+        );
+
+        // Assert
+        expect(context.orderStatusCountsInPeriod).toEqual({
+            completed: 0,
+            delivered: 0,
+            cancelled: 6,
+        });
+        expect(context.cancelledOrders).toEqual(periodOrders);
+        expect(context.cancelledOrdersHasMore).toBe(true);
+        expect(context).not.toHaveProperty('orderStatusCounts');
+        expect(context).not.toHaveProperty('actionableOrders');
+    });
+
     // Danh sách hoàn thành và hàng đợi thao tác phải lấy đúng read model riêng.
     it('should keep status-specific order lists separate', () => {
         // Arrange / Act

@@ -132,10 +132,12 @@ export function buildSellerCopilotInsights(input: {
     dashboard?: SellerDashboardSnapshot;
     productCatalog?: SellerCopilotProductCatalogSnapshot;
     orderDetailsInPeriod?: boolean;
+    orderStatusInPeriod?: boolean;
     account?: SellerCopilotProfile;
     shop: SellerCopilotShopProfile;
 }): SellerCopilotInsight[] {
     const insights: SellerCopilotInsight[] = [];
+    const statusPages = input.dashboard?.orderPeriod?.byStatus;
     // Chuẩn hóa catalog một lần cho mọi visual trong cùng câu trả lời; tránh duyệt lặp và bảo đảm nhiều card dùng cùng tập record hợp lệ.
     const normalizedCatalog = input.productCatalog
         ? {
@@ -338,9 +340,15 @@ export function buildSellerCopilotInsights(input: {
         }
 
         if (visualizationType === 'completed_orders' && input.dashboard) {
-            // Câu hỏi chỉ hỏi số lượng dùng aggregate toàn kỳ của dashboard; latestOrders bị giới hạn nên không thể dùng để đếm tổng.
-            const completedCount = input.dashboard.orderStatusCounts.completed;
-            if (Number.isInteger(completedCount) && completedCount >= 0) {
+            // Cùng phạm vi với phần chữ, không tự đếm lại trang giới hạn hoặc lấy tổng toàn shop thay cho kỳ.
+            const completedCount = input.orderStatusInPeriod
+                ? statusPages?.completed.totalCount
+                : input.dashboard.orderStatusCounts.completed;
+            if (
+                completedCount !== undefined &&
+                Number.isInteger(completedCount) &&
+                completedCount >= 0
+            ) {
                 insights.push({
                     type: 'ORDER_STATUS_COUNT',
                     fulfillmentStatus: 'COMPLETED',
@@ -352,7 +360,14 @@ export function buildSellerCopilotInsights(input: {
 
         if (visualizationType === 'completed_order_list' && input.dashboard) {
             // Câu hỏi tiếp nối “đó là đơn nào” lấy riêng đơn COMPLETED, không lọc một mẫu latestOrders có thể thiếu đơn cũ.
-            const orders = input.dashboard.completedOrders
+            const source = input.orderStatusInPeriod
+                ? statusPages?.completed
+                : {
+                      orders: input.dashboard.completedOrders,
+                      hasMore: input.dashboard.completedOrdersHasMore,
+                  };
+            if (!source) continue;
+            const orders = source.orders
                 .map(toSellerCopilotOrderInsight)
                 .filter(
                     (order): order is SellerCopilotOrderInsight =>
@@ -362,13 +377,15 @@ export function buildSellerCopilotInsights(input: {
                 insights.push({
                     type: 'COMPLETED_ORDERS',
                     orders,
-                    hasMore: input.dashboard.completedOrdersHasMore,
+                    hasMore: source.hasMore,
                 });
             }
             continue;
         }
 
         if (visualizationType === 'actionable_orders' && input.dashboard) {
+            // Hàng đợi chỉ có dữ liệu hiện tại, không có bản lịch sử theo kỳ.
+            if (input.orderStatusInPeriod) continue;
             // Hàng đợi đã được Order Service lọc và xếp ưu tiên; không thay bằng latestOrders vốn có thể toàn đơn hoàn tất.
             const orders = input.dashboard.actionableOrders
                 .map(toSellerCopilotOrderInsight)
@@ -388,7 +405,14 @@ export function buildSellerCopilotInsights(input: {
 
         if (visualizationType === 'cancelled_orders' && input.dashboard) {
             // Lý do hủy chỉ lấy từ cancel_reason của đơn CANCELLED; không dùng reason hoàn trả hoặc suy luận từ trạng thái.
-            const orders = input.dashboard.cancelledOrders
+            const source = input.orderStatusInPeriod
+                ? statusPages?.cancelled
+                : {
+                      orders: input.dashboard.cancelledOrders,
+                      hasMore: input.dashboard.cancelledOrdersHasMore,
+                  };
+            if (!source) continue;
+            const orders = source.orders
                 .map(toSellerCopilotOrderInsight)
                 .filter(
                     (order): order is SellerCopilotOrderInsight =>
@@ -398,15 +422,22 @@ export function buildSellerCopilotInsights(input: {
                 insights.push({
                     type: 'CANCELLED_ORDERS',
                     orders,
-                    hasMore: input.dashboard.cancelledOrdersHasMore,
+                    hasMore: source.hasMore,
                 });
             }
             continue;
         }
 
         if (visualizationType === 'delivered_orders' && input.dashboard) {
-            // Danh sách giao thành công chỉ dùng đơn đã lọc theo DELIVERED, không suy ra từ đơn mới nhất.
-            const orders = input.dashboard.deliveredOrders
+            // Danh sách giao thành công lấy trực tiếp tập DELIVERED/COMPLETED đã lọc từ Order Service.
+            const source = input.orderStatusInPeriod
+                ? statusPages?.delivered
+                : {
+                      orders: input.dashboard.deliveredOrders,
+                      hasMore: input.dashboard.deliveredOrdersHasMore,
+                  };
+            if (!source) continue;
+            const orders = source.orders
                 .map(toSellerCopilotOrderInsight)
                 .filter(
                     (order): order is SellerCopilotOrderInsight =>
@@ -416,7 +447,7 @@ export function buildSellerCopilotInsights(input: {
                 insights.push({
                     type: 'DELIVERED_ORDERS',
                     orders,
-                    hasMore: input.dashboard.deliveredOrdersHasMore,
+                    hasMore: source.hasMore,
                 });
             }
             continue;
@@ -428,6 +459,12 @@ export function buildSellerCopilotInsights(input: {
             input.dashboard
         ) {
             // Phân biệt trang gần đây theo kỳ, lịch sử không giới hạn kỳ và danh sách hoàn trả.
+            if (
+                input.orderStatusInPeriod &&
+                (visualizationType === 'return_orders' ||
+                    !input.orderDetailsInPeriod)
+            )
+                continue;
             const sourceOrders =
                 visualizationType === 'return_orders'
                     ? input.dashboard.recentReturnOrders

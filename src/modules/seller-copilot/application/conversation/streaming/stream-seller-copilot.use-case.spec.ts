@@ -177,6 +177,381 @@ describe('StreamSellerCopilotUseCase', () => {
         );
     });
 
+    // Tài liệu cũ có thể còn ghi đơn đang giao được tính doanh thu. Câu trả lời và nhãn nguồn phải xử lý rõ xung đột.
+    it('uses the active Dashboard rule even when the published section describes an older rule', async () => {
+        // Arrange
+        const request: SellerCopilotRequest = {
+            message:
+                'Đơn đã giao nhưng chưa xác nhận có được tính doanh thu không?',
+            interactionMode: 'knowledge',
+        };
+        mockRegistry.getActiveRegistry.mockResolvedValue({
+            domains: [{ code: 'fees-settlement', kind: 'knowledge' }],
+        });
+        mockUnderstanding.understand.mockResolvedValue({
+            status: 'READY',
+            contextRelation: 'NEW_TOPIC',
+            tasks: [
+                {
+                    requestType: 'READ_QUERY',
+                    domain: 'fees-settlement',
+                    resolvedQuestion:
+                        'Điều kiện Dashboard ghi nhận doanh thu. ' +
+                        request.message,
+                },
+            ],
+        });
+        mockKnowledgeRetrieval.retrieve.mockResolvedValue([
+            {
+                pointId: 'revenue-source',
+                title: 'Phí và doanh thu',
+                documentId: 'fee-document',
+                domainCode: 'fees-settlement',
+                version: '1',
+                section: 'Doanh thu hiển thị trên trang tổng quan shop',
+                sectionPath: ['Doanh thu hiển thị trên trang tổng quan shop'],
+                content:
+                    'Hệ thống có thể tính doanh thu của đơn đã xác nhận dù giao hàng chưa hoàn tất.',
+            },
+        ]);
+        const prepared = await prepareChat(request);
+
+        // Act
+        const events: SellerCopilotEvent[] = [];
+        for await (const event of target.execute(prepared, request)) {
+            events.push(event);
+        }
+
+        // Assert
+        expect(mockAnswer.stream).not.toHaveBeenCalled();
+        expect(events.find((event) => event.type === 'sources')).toMatchObject({
+            items: [
+                {
+                    id: 'revenue-source',
+                    label: expect.stringContaining('quy tắc cũ'),
+                },
+            ],
+        });
+        expect(mockRepository.saveMessage).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                role: 'assistant',
+                content: expect.stringMatching(
+                    /COMPLETED[\s\S]*DELIVERED[\s\S]*chưa đủ điều kiện/u,
+                ),
+            }),
+        );
+    });
+
+    // Kỳ hiện tại và kỳ được kế thừa đều dùng cùng số đếm với card. Nguồn cũ phải báo thiếu dữ liệu.
+    it.each([
+        {
+            message: 'Trong 7 ngày qua có bao nhiêu đơn hoàn tất?',
+            resolved: 'Trong 7 ngày qua có bao nhiêu đơn hoàn tất?',
+            statusCount: 0,
+        },
+        {
+            message: 'Còn đơn hoàn tất thì sao?',
+            resolved: 'Trong 7 ngày qua có bao nhiêu đơn hoàn tất?',
+            statusCount: 2,
+        },
+        {
+            message: 'Hoàn tất trong 7 ngày qua là bao nhiêu đơn?',
+            resolved: 'Hoàn tất trong 7 ngày qua là bao nhiêu đơn?',
+            statusCount: undefined,
+        },
+    ])(
+        'answers completed orders from the requested period only ($statusCount)',
+        async ({ message, resolved, statusCount }) => {
+            // Arrange
+            const request = { message, interactionMode: 'shop_data' as const };
+            const prepared = await prepareChat(request);
+            mockUnderstanding.understand.mockResolvedValue({
+                status: 'READY',
+                tasks: [
+                    {
+                        requestType: 'READ_QUERY',
+                        domain: 'seller-orders',
+                        shopDataIntent: 'completed_orders',
+                        resolvedQuestion: resolved,
+                    },
+                ],
+            });
+            const statusPage = { orders: [], hasMore: false, totalCount: 0 };
+            mockDashboard.getOverview.mockResolvedValue({
+                range: {
+                    from: '2026-11-30T17:00:00Z',
+                    to: '2026-12-07T17:00:00Z',
+                },
+                kpis: {},
+                orderStatusCounts: { all: 42, completed: 24 },
+                orderPeriod: {
+                    totalCount: 8,
+                    latestOrders: [],
+                    hasMore: false,
+                    ...(statusCount === undefined
+                        ? {}
+                        : {
+                              byStatus: {
+                                  completed: {
+                                      ...statusPage,
+                                      totalCount: statusCount,
+                                  },
+                                  delivered: statusPage,
+                                  cancelled: statusPage,
+                              },
+                          }),
+                },
+            });
+            const events: SellerCopilotEvent[] = [];
+
+            // Act
+            for await (const event of target.execute(prepared, request))
+                events.push(event);
+
+            // Assert
+            expect(mockDashboard.getOverview).toHaveBeenCalledWith(
+                'owner-1',
+                '7d',
+                true,
+            );
+            expect(mockAnswer.stream).not.toHaveBeenCalled();
+            expect(events.find((event) => event.type === 'token')).toEqual({
+                type: 'token',
+                text:
+                    statusCount === undefined
+                        ? 'Mình chưa tải được dữ liệu đơn hàng trong kỳ này. Bạn thử lại sau nhé.'
+                        : `Từ 01/12/2026 đến 07/12/2026, shop có ${statusCount} đơn hoàn tất, tính theo ngày hoàn tất.`,
+            });
+            expect(events.find((event) => event.type === 'insight')).toEqual(
+                statusCount === undefined
+                    ? undefined
+                    : {
+                          type: 'insight',
+                          items: [
+                              {
+                                  type: 'ORDER_STATUS_COUNT',
+                                  fulfillmentStatus: 'COMPLETED',
+                                  count: statusCount,
+                              },
+                          ],
+                      },
+            );
+        },
+    );
+
+    // Câu ghép có hai kỳ phải dừng trước khi đọc một snapshot và gán sai phạm vi cho một chỉ số.
+    it('asks for separate questions when live tasks require different periods', async () => {
+        // Arrange
+        const request = {
+            message:
+                'Doanh thu 30 ngày qua và số đơn hoàn tất 7 ngày qua là bao nhiêu?',
+            interactionMode: 'shop_data' as const,
+        };
+        const prepared = await prepareChat(request);
+        mockUnderstanding.understand.mockResolvedValue({
+            status: 'READY',
+            contextRelation: 'NEW_TOPIC',
+            tasks: [
+                {
+                    requestType: 'READ_QUERY',
+                    domain: 'seller-revenue',
+                    shopDataIntent: 'revenue_total',
+                    resolvedQuestion: 'Doanh thu 30 ngày qua',
+                },
+                {
+                    requestType: 'READ_QUERY',
+                    domain: 'seller-orders',
+                    shopDataIntent: 'completed_orders',
+                    resolvedQuestion: 'Số đơn hoàn tất 7 ngày qua',
+                },
+            ],
+        });
+        const events: SellerCopilotEvent[] = [];
+
+        // Act
+        for await (const event of target.execute(prepared, request))
+            events.push(event);
+
+        // Assert
+        expect(mockDashboard.getOverview).not.toHaveBeenCalled();
+        expect(mockAnswer.stream).not.toHaveBeenCalled();
+        expect(events).toContainEqual({
+            type: 'token',
+            text: 'Bạn đặt mỗi kỳ trong một câu hỏi riêng nhé. Hai chỉ số đang dùng các khoảng thời gian khác nhau.',
+        });
+        expect(
+            events.some(
+                ({ type }) => type === 'data_sources' || type === 'insight',
+            ),
+        ).toBe(false);
+    });
+
+    // Hai tác vụ trong cùng kỳ vẫn dùng chung đúng một snapshot và được xử lý đủ hai ý.
+    it('allows a compound read when both live tasks use the same period', async () => {
+        // Arrange
+        const request = {
+            message:
+                'Trong 7 ngày qua, bao nhiêu tiền hàng và bao nhiêu đơn đã hoàn tất?',
+            interactionMode: 'shop_data' as const,
+        };
+        const prepared = await prepareChat(request);
+        mockUnderstanding.understand.mockResolvedValue({
+            status: 'READY',
+            contextRelation: 'NEW_TOPIC',
+            tasks: [
+                {
+                    requestType: 'READ_QUERY',
+                    domain: 'seller-revenue',
+                    shopDataIntent: 'revenue_total',
+                    resolvedQuestion: 'Doanh thu 7 ngày qua',
+                },
+                {
+                    requestType: 'READ_QUERY',
+                    domain: 'seller-orders',
+                    shopDataIntent: 'completed_orders',
+                    resolvedQuestion: 'Số đơn hoàn tất trong 7 ngày qua',
+                },
+            ],
+        });
+        const statusPage = { orders: [], hasMore: false, totalCount: 0 };
+        mockDashboard.getOverview.mockResolvedValue({
+            range: { from: '2026-11-30T17:00:00Z', to: '2026-12-07T17:00:00Z' },
+            kpis: { grossRevenue: 120000 },
+            revenueTrend: [],
+            orderPeriod: {
+                byStatus: {
+                    completed: { ...statusPage, totalCount: 2 },
+                    cancelled: statusPage,
+                    delivered: statusPage,
+                },
+            },
+        });
+        mockAnswer.stream.mockImplementation(async function* () {
+            yield {
+                type: 'complete',
+                answer: 'Doanh thu 120.000 đồng và có 2 đơn hoàn tất.',
+                supported: true,
+                sourcesUsed: ['live_data'],
+            };
+        });
+        const events: SellerCopilotEvent[] = [];
+
+        // Act
+        for await (const event of target.execute(prepared, request))
+            events.push(event);
+
+        // Assert
+        expect(mockDashboard.getOverview).toHaveBeenCalledTimes(1);
+        expect(mockDashboard.getOverview).toHaveBeenCalledWith(
+            'owner-1',
+            '7d',
+            true,
+        );
+        const payload = JSON.parse(
+            mockAnswer.stream.mock.calls[0][0].contextData,
+        );
+        expect(payload.liveData).toMatchObject({
+            kpis: { grossRevenue: 120000 },
+            orderStatusCountsInPeriod: {
+                completed: 2,
+                cancelled: 0,
+                delivered: 0,
+            },
+        });
+        expect(payload.liveData).not.toHaveProperty('orderStatusCounts');
+        expect(events).toContainEqual({
+            type: 'token',
+            text: 'Doanh thu 120.000 đồng và có 2 đơn hoàn tất.',
+        });
+        expect(events).toContainEqual({
+            type: 'insight',
+            items: [
+                {
+                    type: 'ORDER_STATUS_COUNT',
+                    fulfillmentStatus: 'COMPLETED',
+                    count: 2,
+                },
+            ],
+        });
+    });
+
+    // Nếu phần đọc của câu ghép Agent chưa có kỳ xác định, không tạo preview cho thao tác phụ thuộc số liệu.
+    it('does not create an Agent preview when the combined read uses incompatible periods', async () => {
+        // Arrange
+        const request = {
+            message:
+                'Xem doanh thu 30 ngày và đơn hoàn tất 7 ngày rồi đề xuất đặt tồn Áo xanh thành 10.',
+            interactionMode: 'agent' as const,
+        };
+        const prepared = await prepareChat(request);
+        mockUnderstanding.understand.mockResolvedValue({
+            status: 'READY',
+            contextRelation: 'NEW_TOPIC',
+            tasks: [
+                {
+                    requestType: 'READ_QUERY',
+                    domain: 'seller-revenue',
+                    shopDataIntent: 'revenue_total',
+                    resolvedQuestion: 'Doanh thu 30 ngày qua',
+                },
+                {
+                    requestType: 'READ_QUERY',
+                    domain: 'seller-orders',
+                    shopDataIntent: 'completed_orders',
+                    resolvedQuestion: 'Đơn hoàn tất 7 ngày qua',
+                },
+                {
+                    requestType: 'CHANGE_REQUEST',
+                    domain: 'seller-products-inventory',
+                    resolvedQuestion: 'Đặt tồn Áo xanh thành 10',
+                },
+            ],
+        });
+        const events: SellerCopilotEvent[] = [];
+
+        // Act
+        for await (const event of target.execute(prepared, request))
+            events.push(event);
+
+        // Assert
+        expect(mockDashboard.getOverview).not.toHaveBeenCalled();
+        expect(mockInventoryAgent.prepare).not.toHaveBeenCalled();
+        expect(
+            events.some(
+                ({ type }) =>
+                    type === 'action_proposed' ||
+                    type === 'action_batch_proposed',
+            ),
+        ).toBe(false);
+    });
+
+    // Giờ tiền về ngân hàng không phải số liệu Dashboard; phản hồi phải nêu đúng nguồn có thể xác minh.
+    it('explains why live shop data cannot verify when a bank transfer arrived', async () => {
+        // Arrange
+        const request = {
+            message: 'Tiền lần rút hôm qua về ngân hàng lúc mấy giờ?',
+            interactionMode: 'shop_data' as const,
+        };
+        const prepared = await prepareChat(request);
+        const events: SellerCopilotEvent[] = [];
+
+        // Act
+        for await (const event of target.execute(prepared, request))
+            events.push(event);
+
+        // Assert
+        expect(mockDashboard.getOverview).not.toHaveBeenCalled();
+        expect(mockUnderstanding.understand).not.toHaveBeenCalled();
+        expect(events).toContainEqual({
+            type: 'answer_status',
+            status: 'unsupported',
+        });
+        expect(events.find((event) => event.type === 'token')).toEqual({
+            type: 'token',
+            text: expect.stringContaining('đối chiếu với giao dịch ngân hàng'),
+        });
+    });
+
     // Chat dùng planner để giữ ranh giới mode nhưng câu phổ thông không mở registry hoặc nguồn shop.
     it('should answer general conversation without opening shop sources', async () => {
         // Arrange

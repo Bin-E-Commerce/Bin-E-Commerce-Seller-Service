@@ -9,12 +9,24 @@ export function resolveSellerCopilotRange(
     now = new Date(),
     resolvedQuestion = '',
 ): SellerDashboardRange | null {
+    const range = resolveSellerCopilotExplicitRange(
+        message,
+        resolvedQuestion,
+        now,
+    );
+    return range === undefined ? (legacyRange ?? '30d') : range;
+}
+
+// Phân biệt kỳ được hỏi với 30 ngày mặc định để số đếm hiện tại toàn shop giữ đúng ý nghĩa.
+export function resolveSellerCopilotExplicitRange(
+    message: string,
+    resolvedQuestion = '',
+    now = new Date(),
+): SellerDashboardRange | null | undefined {
     const explicitRange = resolveExplicitRange(message, now);
-    if (explicitRange !== undefined) return explicitRange;
-    const inheritedRange = resolveExplicitRange(resolvedQuestion, now);
-    return inheritedRange === undefined
-        ? (legacyRange ?? '30d')
-        : inheritedRange;
+    return explicitRange === undefined
+        ? resolveExplicitRange(resolvedQuestion, now)
+        : explicitRange;
 }
 
 // Trả undefined khi câu không chọn kỳ, null khi có kỳ nhưng dashboard chưa hỗ trợ.
@@ -29,7 +41,12 @@ function resolveExplicitRange(
         .replace(/đ/gu, 'd');
 
     // Tháng hiện tại phải đi trước cụm “30 ngày” để không làm mất ranh giới lịch tháng.
-    if (/thang nay|thang hien tai|trong thang(?!\s+\d)/iu.test(normalized)) {
+    // “Trong tháng trước” đi qua nhánh tháng lịch liền trước; cụm “trong tháng” đứng riêng mới mặc định tháng hiện tại.
+    if (
+        /\b(?:thang nay|thang hien tai|trong thang(?!\s+(?:\d|truoc\b)))\b/iu.test(
+            normalized,
+        )
+    ) {
         return 'current-month';
     }
 
@@ -83,7 +100,7 @@ function resolveExplicitRange(
 
     // Mốc có nêu nhưng nằm ngoài tập dashboard không được tráo thành 30 ngày; caller sẽ hỏi lại thay vì báo sai kỳ.
     if (
-        /\b(?:\d+\s*ngay|hom nay|hom qua|tuan truoc|quy\s+(?:[1-4]|nay|truoc)|nam nay|nam truoc|nam ngoai)\b/iu.test(
+        /\b(?:\d+\s*ngay|hom nay|hom qua|tuan truoc|quy\s+(?:[1-4]|nay|truoc)|nam nay|nam truoc|nam ngoai|(?:tu|den)\s+(?:ngay\s+)?\d{1,2}[/-]\d{1,2})\b/iu.test(
             normalized,
         )
     ) {

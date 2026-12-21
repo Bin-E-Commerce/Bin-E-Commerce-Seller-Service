@@ -41,6 +41,15 @@ export interface SellerDashboardSnapshot {
         totalCount: number;
         latestOrders: SellerDashboardSnapshot['latestOrders'];
         hasMore: boolean;
+        // Optional để phân biệt Order Service bản cũ với một kỳ có 0 đơn.
+        byStatus?: Record<
+            'completed' | 'delivered' | 'cancelled',
+            {
+                orders: SellerDashboardSnapshot['latestOrders'];
+                totalCount: number;
+                hasMore: boolean;
+            }
+        >;
     };
     kpis: {
         grossRevenue: number;

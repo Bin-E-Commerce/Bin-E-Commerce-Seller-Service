@@ -109,7 +109,7 @@ export class SellerKnowledgeRetrievalService {
             // Chỉ fallback khi adapter reranker lỗi; lỗi xử lý nội bộ sau rerank không bị che thành lỗi provider.
             // Giữ thứ tự RRF nhưng giảm số chunk để hạn chế đưa evidence yếu vào prompt.
             const fallback = this.limitPerDocument(
-                candidates,
+                this.prioritizeNamedSections(candidates, query),
                 this.retrievalConfig.fallbackLimit,
             );
             this.logRetrieval(
@@ -122,7 +122,7 @@ export class SellerKnowledgeRetrievalService {
         }
 
         const selected = this.limitPerDocument(
-            reranked,
+            this.prioritizeNamedSections(reranked, query),
             this.retrievalConfig.contextLimit,
         );
         this.logRetrieval(
@@ -132,6 +132,28 @@ export class SellerKnowledgeRetrievalService {
             Date.now() - startedAt,
         );
         return selected;
+    }
+
+    // Khi truy vấn nhắc đúng tên một mục đủ cụ thể, giữ mục ấy trước giới hạn chunk.
+    // Chỉ sắp ứng viên thuộc revision đã qua scope; mọi câu hỏi không nêu tên mục giữ thứ hạng gốc.
+    private prioritizeNamedSections(
+        hits: SellerKnowledgeSearchHit[],
+        query: string,
+    ): SellerKnowledgeSearchHit[] {
+        const normalized = query.toLocaleLowerCase('vi');
+        const named: SellerKnowledgeSearchHit[] = [];
+        const other: SellerKnowledgeSearchHit[] = [];
+        for (const hit of hits) {
+            const section = (hit.sectionPath?.at(-1) ?? hit.section)
+                .toLocaleLowerCase('vi')
+                .trim();
+            const destination =
+                section.length >= 15 && normalized.includes(section)
+                    ? named
+                    : other;
+            destination.push(hit);
+        }
+        return [...named, ...other];
     }
 
     // Chỉ ghi telemetry tổng hợp; query, tenant ID, document ID và nội dung evidence không được đưa vào log.
